@@ -685,15 +685,76 @@ export async function updateExaminationStatus(
   }
 }
 
-export async function listCourseAssignments(courseId: string): Promise<Assignment[]> {
+export async function listCourseAssignments(
+  courseId: string,
+  actor?: Pick<UserProfile, 'role' | 'universityId'>,
+): Promise<Assignment[]> {
   try {
-    const q = query(
-      collection(db, 'assignments'),
-      where('courseId', '==', courseId),
-      limit(50),
-    );
+    let q;
+    if (actor?.role === 'super_admin') {
+      q = query(collection(db, 'assignments'), where('courseId', '==', courseId), limit(50));
+    } else if ((actor?.role === 'teacher' || actor?.role === 'admin') && actor.universityId) {
+      q = query(
+        collection(db, 'assignments'),
+        where('universityId', '==', actor.universityId),
+        limit(100),
+      );
+    } else {
+      q = query(
+        collection(db, 'assignments'),
+        where('courseId', '==', courseId),
+        where('status', '==', 'published'),
+        limit(50),
+      );
+    }
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Assignment, 'id'>) }));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Assignment, 'id'>) }))
+      .filter((a) => a.courseId === courseId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'assignments');
+  }
+}
+
+export async function listAssignmentsForUser(
+  actor: Pick<UserProfile, 'role' | 'universityId'>,
+  enrolledCourseIds: string[],
+): Promise<Assignment[]> {
+  try {
+    if (actor.role === 'super_admin') {
+      const q = query(collection(db, 'assignments'), limit(200));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Assignment, 'id'>) }));
+    }
+
+    if ((actor.role === 'teacher' || actor.role === 'admin') && actor.universityId) {
+      const q = query(
+        collection(db, 'assignments'),
+        where('universityId', '==', actor.universityId),
+        limit(150),
+      );
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Assignment, 'id'>) }));
+    }
+
+    const uniqueCourseIds = Array.from(new Set(enrolledCourseIds.filter(Boolean)));
+    if (uniqueCourseIds.length === 0) return [];
+
+    const results: Assignment[] = [];
+    for (let i = 0; i < uniqueCourseIds.length; i += 10) {
+      const batchIds = uniqueCourseIds.slice(i, i + 10);
+      const q = query(
+        collection(db, 'assignments'),
+        where('courseId', 'in', batchIds),
+        where('status', '==', 'published'),
+        limit(100),
+      );
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        results.push({ id: d.id, ...(d.data() as Omit<Assignment, 'id'>) });
+      }
+    }
+    return results;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'assignments');
   }
@@ -718,6 +779,15 @@ export async function createAssignmentRecord(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: 'CREATE_ASSIGNMENT',
+      targetType: 'assignment',
+      targetId: id,
+      details: `Created assignment "${payload.title.trim()}" (${payload.status}) for ${payload.courseId}`,
+    });
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `assignments/${id}`);
@@ -730,14 +800,25 @@ export async function submitAssignmentWork(
   content: string,
 ): Promise<string> {
   const id = `${assignment.id}_${student.uid}`;
+  const cleanContent = content.trim().slice(0, 10000);
   try {
-    await setDoc(doc(db, 'submissions', id), {
+    const subRef = doc(db, 'submissions', id);
+    const existingSnap = await getDoc(subRef);
+    if (existingSnap.exists()) {
+      await updateDoc(subRef, {
+        content: cleanContent,
+        updatedAt: serverTimestamp(),
+      });
+      return id;
+    }
+
+    await setDoc(subRef, {
       assignmentId: assignment.id,
       courseId: assignment.courseId,
       universityId: assignment.universityId,
       studentUid: student.uid,
       studentName: student.displayName.slice(0, 120),
-      content: content.trim().slice(0, 10000),
+      content: cleanContent,
       status: 'submitted',
       submittedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -753,31 +834,113 @@ export async function gradeSubmissionRecord(
   submission: Submission,
   score: number,
   feedback: string,
+  assignmentTitle?: string,
 ): Promise<void> {
+  const safeScore = Math.max(0, Math.min(1000, Math.round(score)));
+  const cleanFeedback = feedback.trim().slice(0, 2000);
   try {
     await updateDoc(doc(db, 'submissions', submission.id), {
-      score: Math.max(0, Math.min(1000, Math.round(score))),
-      feedback: feedback.trim().slice(0, 2000),
+      score: safeScore,
+      feedback: cleanFeedback,
       gradedByUid: teacher.uid,
       status: 'graded',
       updatedAt: serverTimestamp(),
     });
+
+    await createNotificationRecord({
+      recipientUid: submission.studentUid,
+      universityId: submission.universityId,
+      title: `Assignment Graded${assignmentTitle ? `: ${assignmentTitle.slice(0, 80)}` : ''} (${safeScore} pts)`,
+      body: cleanFeedback
+        ? `Graded by ${teacher.displayName}: ${cleanFeedback.slice(0, 240)}`
+        : `${teacher.displayName} posted your grade of ${safeScore} points.`,
+      type: 'grade',
+    }).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `submissions/${submission.id}`);
   }
 }
 
-export async function listAssignmentSubmissions(assignmentId: string): Promise<Submission[]> {
+export async function listAssignmentSubmissions(
+  assignmentId: string,
+  actor?: Pick<UserProfile, 'uid' | 'role' | 'universityId'>,
+): Promise<Submission[]> {
   try {
-    const q = query(
-      collection(db, 'submissions'),
-      where('assignmentId', '==', assignmentId),
-      limit(100),
-    );
+    let q;
+    if (actor?.role === 'super_admin') {
+      q = query(collection(db, 'submissions'), where('assignmentId', '==', assignmentId), limit(100));
+    } else if ((actor?.role === 'teacher' || actor?.role === 'admin') && actor.universityId) {
+      q = query(
+        collection(db, 'submissions'),
+        where('universityId', '==', actor.universityId),
+        limit(150),
+      );
+    } else if (actor?.uid) {
+      q = query(
+        collection(db, 'submissions'),
+        where('studentUid', '==', actor.uid),
+        limit(100),
+      );
+    } else {
+      return [];
+    }
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Submission, 'id'>) }))
+      .filter((s) => s.assignmentId === assignmentId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'submissions');
+  }
+}
+
+export async function listSubmissionsForUser(
+  actor: Pick<UserProfile, 'uid' | 'role' | 'universityId'>,
+): Promise<Submission[]> {
+  try {
+    let q;
+    if (actor.role === 'super_admin') {
+      q = query(collection(db, 'submissions'), limit(200));
+    } else if ((actor.role === 'teacher' || actor.role === 'admin') && actor.universityId) {
+      q = query(
+        collection(db, 'submissions'),
+        where('universityId', '==', actor.universityId),
+        limit(200),
+      );
+    } else {
+      q = query(
+        collection(db, 'submissions'),
+        where('studentUid', '==', actor.uid),
+        limit(100),
+      );
+    }
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Submission, 'id'>) }));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'submissions');
+  }
+}
+
+export async function createNotificationRecord(payload: {
+  recipientUid: string;
+  universityId?: string;
+  title: string;
+  body: string;
+  type: NotificationRecord['type'];
+}): Promise<string> {
+  const id = `notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await setDoc(doc(db, 'notifications', id), {
+      recipientUid: payload.recipientUid,
+      ...(payload.universityId ? { universityId: payload.universityId } : {}),
+      title: payload.title.trim().slice(0, 160),
+      body: payload.body.trim().slice(0, 1000),
+      type: payload.type,
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `notifications/${id}`);
   }
 }
 
@@ -814,6 +977,22 @@ export async function getStudentLearningProgress(
     return { id: snap.id, ...(snap.data() as Omit<LearningProgress, 'id'>) };
   } catch {
     return null;
+  }
+}
+
+export async function listLearningProgressForUser(
+  actor: Pick<UserProfile, 'uid' | 'role' | 'universityId'>,
+): Promise<LearningProgress[]> {
+  try {
+    const q = query(
+      collection(db, 'learningProgress'),
+      where('studentUid', '==', actor.uid),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LearningProgress, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'learningProgress');
   }
 }
 
@@ -854,6 +1033,22 @@ export async function recordAiUsageEvent(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'aiUsage');
+  }
+}
+
+export async function listAiUsageForUser(
+  actor: Pick<UserProfile, 'uid' | 'role' | 'universityId'>,
+): Promise<AiUsageRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'aiUsage'),
+      where('userUid', '==', actor.uid),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AiUsageRecord, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'aiUsage');
   }
 }
 

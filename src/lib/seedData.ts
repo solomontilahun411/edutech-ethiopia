@@ -1,4 +1,15 @@
-import type { Course, Department, LearningMaterial, University } from '../types/academic';
+import type {
+  AiUsageRecord,
+  Assignment,
+  Course,
+  Department,
+  Enrollment,
+  LearningMaterial,
+  LearningProgress,
+  NotificationRecord,
+  Submission,
+  University,
+} from '../types/academic';
 
 export const SEED_UNIVERSITIES: University[] = [
   {
@@ -1431,3 +1442,217 @@ export const SEED_MATERIALS: LearningMaterial[] = [
     authorUid: 'seed_teacher_3',
   },
 ];
+
+export const SEED_PREVIEW_ENROLLMENTS: Enrollment[] = [
+  {
+    id: 'preview_guest_course_cosc_3021',
+    studentUid: 'preview_guest',
+    studentEmail: 'guest@edutech.et',
+    studentName: 'Academic Guest',
+    courseId: 'course_cosc_3021',
+    universityId: 'univ_aau',
+    status: 'active',
+    progressPercent: 72,
+  },
+  {
+    id: 'preview_guest_course_wu_cs301',
+    studentUid: 'preview_guest',
+    studentEmail: 'guest@edutech.et',
+    studentName: 'Academic Guest',
+    courseId: 'course_wu_cs301',
+    universityId: 'univ_wu',
+    status: 'active',
+    progressPercent: 54,
+  },
+];
+
+export const SEED_ASSIGNMENTS: Assignment[] = [
+  {
+    id: 'assign_cosc3021_lab1',
+    courseId: 'course_cosc_3021',
+    universityId: 'univ_aau',
+    teacherUid: 'seed_teacher_1',
+    title: 'Lab 01: AVL Rotation Invariants & Dijkstra Trace',
+    titleAm: 'ላብ 01፡ AVL ዛፍ ማመጣጠን እና የDijkstra ፍለጋ',
+    instructions:
+      'Analyze single and double rotations on an unbalanced AVL insertion sequence [15, 22, 9, 4, 11] and compute shortest paths from vertex S using a binary min-heap.',
+    dueDateIso: '2026-12-22',
+    maxPoints: 100,
+    status: 'published',
+  },
+  {
+    id: 'assign_cosc3021_hw2',
+    courseId: 'course_cosc_3021',
+    universityId: 'univ_aau',
+    teacherUid: 'seed_teacher_1',
+    title: 'Problem Set 02: Master Theorem & Divide-and-Conquer',
+    titleAm: 'መልመጃ 02፡ Master Theorem እና የአልጎሪዝም ትንተና',
+    instructions:
+      'Derive tight Theta bounds for T(n) = 4T(n/2) + n^2 log n and compare Merge Sort memory overhead against randomized Quicksort.',
+    dueDateIso: '2026-12-18',
+    maxPoints: 50,
+    status: 'published',
+  },
+  {
+    id: 'assign_wucs301_bcnf',
+    courseId: 'course_wu_cs301',
+    universityId: 'univ_wu',
+    teacherUid: 'seed_teacher_wu',
+    title: 'Schema Design: BCNF Decomposition for Ethiopian Registrar DB',
+    titleAm: 'ዳታቤዝ ንድፍ፡ BCNF Normalization ለዩኒቨርሲቲ ሬጅስትራር',
+    instructions:
+      'Given CourseEnrollment(student_id, course_code, dept_name, instructor_email), determine all candidate keys, eliminate partial/transitive dependencies, and prove lossless join preservation.',
+    dueDateIso: '2026-12-26',
+    maxPoints: 100,
+    status: 'published',
+  },
+  {
+    id: 'assign_seng4012_raft',
+    courseId: 'course_seng_4012',
+    universityId: 'univ_astu',
+    teacherUid: 'seed_teacher_2',
+    title: 'Case Study: Raft Leader Election under Network Partition',
+    titleAm: 'ጥናት፡ በኔትወርክ መቆራረጥ ወቅት የRaft መሪ ምርጫ',
+    instructions:
+      'Explain how Raft term numbers prevent stale leaders from committing divergent log entries during split-vote and minority partition recovery.',
+    dueDateIso: '2026-12-29',
+    maxPoints: 100,
+    status: 'published',
+  },
+];
+
+export const SEED_SUBMISSIONS: Submission[] = [
+  {
+    id: 'assign_cosc3021_hw2_preview_guest',
+    assignmentId: 'assign_cosc3021_hw2',
+    courseId: 'course_cosc_3021',
+    universityId: 'univ_aau',
+    studentUid: 'preview_guest',
+    studentName: 'Academic Guest',
+    content:
+      'For T(n) = 4T(n/2) + n^2 log n, log_b(a) = 2. Since f(n) = Theta(n^2 log^1 n), Case 2 extended of the Master Theorem yields Theta(n^2 log^2 n). Merge Sort uses O(n) auxiliary space while in-place Quicksort averages O(log n) stack space.',
+    score: 46,
+    feedback:
+      'Clear derivation under Case 2 with accurate auxiliary space analysis. Minor note: explicitly mention worst-case Quicksort stack depth O(n).',
+    gradedByUid: 'seed_teacher_1',
+    status: 'graded',
+    submittedAt: '2026-12-08T10:15:00.000Z',
+    updatedAt: '2026-12-09T14:20:00.000Z',
+  },
+  {
+    id: 'assign_cosc3021_lab1_abebe',
+    assignmentId: 'assign_cosc3021_lab1',
+    courseId: 'course_cosc_3021',
+    universityId: 'univ_aau',
+    studentUid: 'student_abebe_demo',
+    studentName: 'Abebe Kebede (AAU)',
+    content:
+      'Inserting 15, 22, 9, 4 causes no imbalance until node 11 is inserted under 9, creating an LR imbalance or RL rotation depending on ordering; right-left rotation restores balance factor 0 across all subtrees.',
+    status: 'submitted',
+    submittedAt: '2026-12-10T09:30:00.000Z',
+    updatedAt: '2026-12-10T09:30:00.000Z',
+  },
+  {
+    id: 'assign_wucs301_bcnf_tigist',
+    assignmentId: 'assign_wucs301_bcnf',
+    courseId: 'course_wu_cs301',
+    universityId: 'univ_wu',
+    studentUid: 'student_tigist_demo',
+    studentName: 'Tigist Hailu (WU)',
+    content:
+      'Decomposed into Student(student_id, dept_name), CourseOffering(course_code, instructor_email), and Enrollment(student_id, course_code). Every determinant is now a superkey, satisfying BCNF.',
+    status: 'submitted',
+    submittedAt: '2026-12-10T11:45:00.000Z',
+    updatedAt: '2026-12-10T11:45:00.000Z',
+  },
+];
+
+export const SEED_LEARNING_PROGRESS: LearningProgress[] = [
+  {
+    id: 'preview_guest_course_cosc_3021',
+    studentUid: 'preview_guest',
+    courseId: 'course_cosc_3021',
+    universityId: 'univ_aau',
+    masteryScore: 84,
+    completedModules: 4,
+    examsTaken: 2,
+    updatedAt: '2026-12-10T12:00:00.000Z',
+  },
+  {
+    id: 'preview_guest_course_wu_cs301',
+    studentUid: 'preview_guest',
+    courseId: 'course_wu_cs301',
+    universityId: 'univ_wu',
+    masteryScore: 58,
+    completedModules: 2,
+    examsTaken: 0,
+    updatedAt: '2026-12-09T15:30:00.000Z',
+  },
+];
+
+export const SEED_NOTIFICATIONS: NotificationRecord[] = [
+  {
+    id: 'notif_grade_hw2',
+    recipientUid: 'preview_guest',
+    universityId: 'univ_aau',
+    title: 'Assignment Graded · COSC 3021 (46/50)',
+    body: 'Dr. Dawit Kebede graded Problem Set 02: Master Theorem & Divide-and-Conquer. Review rubric feedback inside Course Assignments.',
+    type: 'grade',
+    isRead: false,
+    createdAt: '2026-12-10T14:20:00.000Z',
+  },
+  {
+    id: 'notif_assign_lab1',
+    recipientUid: 'preview_guest',
+    universityId: 'univ_aau',
+    title: 'New Coursework Published · Lab 01 (COSC 3021)',
+    body: 'Lab 01: AVL Rotation Invariants & Dijkstra Trace is now open for submission until 2026-12-22 (100 pts).',
+    type: 'assignment',
+    isRead: false,
+    createdAt: '2026-12-09T09:00:00.000Z',
+  },
+  {
+    id: 'notif_exam_ready',
+    recipientUid: 'preview_guest',
+    universityId: 'univ_wu',
+    title: 'Study Reminder · CSIT 3012 Diagnostic',
+    body: 'Take a diagnostic practice exam in Database Systems & SQL Engineering to benchmark your BCNF mastery.',
+    type: 'exam',
+    isRead: true,
+    createdAt: '2026-12-07T08:15:00.000Z',
+  },
+];
+
+export const SEED_AI_USAGE: AiUsageRecord[] = [
+  {
+    id: 'usage_seed_1',
+    userUid: 'preview_guest',
+    universityId: 'univ_aau',
+    courseId: 'course_cosc_3021',
+    agentType: 'AI Tutor Agent',
+    modelName: 'gemini-4-hydrogen',
+    estimatedTokens: 1420,
+    createdAt: '2026-12-10T11:00:00.000Z',
+  },
+  {
+    id: 'usage_seed_2',
+    userUid: 'preview_guest',
+    universityId: 'univ_aau',
+    courseId: 'course_cosc_3021',
+    agentType: 'exam',
+    modelName: 'gemini-4-hydrogen',
+    estimatedTokens: 980,
+    createdAt: '2026-12-09T16:10:00.000Z',
+  },
+  {
+    id: 'usage_seed_3',
+    userUid: 'preview_guest',
+    universityId: 'univ_wu',
+    courseId: 'course_wu_cs301',
+    agentType: 'Document Understanding',
+    modelName: 'gemini-4-hydrogen',
+    estimatedTokens: 1150,
+    createdAt: '2026-12-08T13:45:00.000Z',
+  },
+];
+
