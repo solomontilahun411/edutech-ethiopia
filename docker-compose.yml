@@ -2,7 +2,7 @@ services:
   edutech-web:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: docker/app.dockerfile
     container_name: edutech-ethiopia-web
     ports:
       - "${PORT:-3000}:3000"

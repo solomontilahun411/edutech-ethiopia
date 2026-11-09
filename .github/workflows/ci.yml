@@ -54,4 +54,9 @@ jobs:
         run: npm run build
 
       - name: Verify Docker image build
-        run: docker build -t edutech-ethiopia:ci .
+        run: |
+          if [ -f Dockerfile ]; then
+            docker build -t edutech-ethiopia:ci .
+          else
+            docker build -f docker/app.dockerfile -t edutech-ethiopia:ci .
+          fi
