@@ -140,12 +140,7 @@ if [ ! -d ".git" ]; then
   mv "${TMP_GIT_DIR}/repo.git" ".git"
   git config --bool core.bare false
   git remote set-url origin "${REMOTE_URL}"
-
-  if git show-ref --verify --quiet "refs/heads/${BASE_BRANCH}"; then
-    git reset --mixed "refs/heads/${BASE_BRANCH}" >/dev/null
-  elif git show-ref --verify --quiet "refs/remotes/origin/${BASE_BRANCH}"; then
-    git reset --mixed "refs/remotes/origin/${BASE_BRANCH}" >/dev/null
-  fi
+  git fetch origin --prune --quiet || true
 else
   if git remote get-url origin >/dev/null 2>&1; then
     git remote set-url origin "${REMOTE_URL}"
@@ -155,21 +150,28 @@ else
   git fetch origin --prune --quiet || true
 fi
 
-if git show-ref --verify --quiet "refs/heads/${BRANCH}"; then
-  git checkout --quiet "${BRANCH}"
-elif git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; then
-  git checkout --quiet -b "${BRANCH}" "origin/${BRANCH}"
+TARGET_COMMIT=""
+if git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; then
+  TARGET_COMMIT="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
+elif git show-ref --verify --quiet "refs/heads/${BRANCH}"; then
+  TARGET_COMMIT="$(git rev-parse "refs/heads/${BRANCH}")"
+elif git show-ref --verify --quiet "refs/remotes/origin/${BASE_BRANCH}"; then
+  TARGET_COMMIT="$(git rev-parse "refs/remotes/origin/${BASE_BRANCH}")"
+elif git show-ref --verify --quiet "refs/heads/${BASE_BRANCH}"; then
+  TARGET_COMMIT="$(git rev-parse "refs/heads/${BASE_BRANCH}")"
+fi
+
+if [[ -n "${TARGET_COMMIT}" ]]; then
+  git update-ref "refs/heads/${BRANCH}" "${TARGET_COMMIT}"
+  git symbolic-ref HEAD "refs/heads/${BRANCH}"
+  git reset --mixed "refs/heads/${BRANCH}" >/dev/null
 else
-  if git show-ref --verify --quiet "refs/remotes/origin/${BASE_BRANCH}"; then
-    git checkout --quiet -b "${BRANCH}" --no-track "origin/${BASE_BRANCH}" || git checkout --quiet -B "${BRANCH}"
-    git reset --mixed "origin/${BASE_BRANCH}" >/dev/null
-  else
-    git checkout --quiet -b "${BRANCH}"
-  fi
+  git checkout --quiet -b "${BRANCH}"
 fi
 
 # Stage everything once to run secret checks and inspect modified paths safely
 git add -A
+git rm -rf --cached --ignore-unmatch dev-dist .playwright-cli >/dev/null 2>&1 || true
 git reset --quiet HEAD -- .env .env.local .env.production .env.development 2>/dev/null || true
 
 if git diff --cached --quiet; then
@@ -203,7 +205,13 @@ commit_with_timestamp() {
   if [[ ${#files[@]} -eq 0 ]]; then
     return 1
   fi
-  git add -- "${files[@]}"
+  for f in "${files[@]}"; do
+    if git check-ignore --no-index -q -- "${f}" 2>/dev/null; then
+      git rm -rf --cached --ignore-unmatch -- "${f}" >/dev/null 2>&1 || true
+    else
+      git add -A -- "${f}"
+    fi
+  done
   git reset --quiet HEAD -- .env .env.local .env.production .env.development 2>/dev/null || true
   if git diff --cached --quiet; then
     return 1
