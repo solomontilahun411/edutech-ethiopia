@@ -108,6 +108,11 @@ export const COPY = {
     includeShortAnswerLabel: 'Include short-answer rubric question',
     offlineExamQueuedNotice: 'Offline mode: result graded locally and queued for automatic cloud sync.',
     syncPendingExamsAction: 'Sync Pending Attempts',
+    tutorSessionsLabel: 'Saved Sessions',
+    newTutorSessionAction: 'New Session',
+    exportSessionAction: 'Export Markdown',
+    deleteSessionAction: 'Delete session',
+    emptyTutorSessions: 'No saved conversation history yet. Ask a question to begin.',
   },
   am: {
     brand: 'EduTech Ethiopia',
@@ -209,6 +214,11 @@ export const COPY = {
     includeShortAnswerLabel: 'የአጭር መልስ ጥያቄ አካትት',
     offlineExamQueuedNotice: 'ከመስመር ውጭ ሁነታ፡ ውጤቱ ተቀምጧል፣ ኢንተርኔት ሲኖር በራስ-ሰር ይላካል።',
     syncPendingExamsAction: 'የቆዩ ውጤቶችን አመሳስል',
+    tutorSessionsLabel: 'የውይይት ታሪክ',
+    newTutorSessionAction: 'አዲስ ውይይት',
+    exportSessionAction: 'Markdown አውርድ',
+    deleteSessionAction: 'ውይይቱን ሰርዝ',
+    emptyTutorSessions: 'እስካሁን የተቀመጠ የውይይት ታሪክ የለም። ለመጀመር ጥያቄ ይጠይቁ።',
   },
 } as const;
 
