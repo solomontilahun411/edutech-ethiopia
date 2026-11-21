@@ -1,12 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpen, BookmarkCheck, CheckCircle2, FileText, Loader2, Lock, Plus, Send, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import {
+  Award,
+  BookOpen,
+  BookmarkCheck,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  Loader2,
+  Lock,
+  Plus,
+  Send,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
+  Assignment,
   Course,
   Department,
   ExamQuestion,
   Examination,
   LanguageCode,
   LearningMaterial,
+  Submission,
   TutorMessage,
   University,
   UserProfile,
@@ -14,7 +32,10 @@ import type {
 } from '../types/academic';
 import {
   MATERIAL_MAX_CONTENT_LENGTH,
+  validateAssignmentInput,
+  validateGradeInput,
   validateMaterialInput,
+  validateSubmissionInput,
 } from '../lib/academicRules';
 import { getCurrentIdToken } from '../lib/firebase';
 import {
@@ -35,10 +56,12 @@ interface CourseWorkspaceModalProps {
   university?: University;
   department?: Department;
   materials: LearningMaterial[];
+  assignments?: Assignment[];
+  submissions?: Submission[];
   language: LanguageCode;
   isAuthenticated?: boolean;
   isEnrolled: boolean;
-  initialTab?: 'tutor' | 'materials' | 'exam';
+  initialTab?: 'tutor' | 'materials' | 'exam' | 'assignments';
   canManageMaterials?: boolean;
   canDeleteAllMaterials?: boolean;
   currentUserUid?: string;
@@ -47,6 +70,14 @@ interface CourseWorkspaceModalProps {
   onSignIn?: () => void;
   onCreateMaterial?: (payload: Omit<LearningMaterial, 'id' | 'authorUid' | 'createdAt'>) => Promise<void>;
   onDeleteMaterial?: (materialId: string) => Promise<void>;
+  onCreateAssignment?: (payload: Omit<Assignment, 'id' | 'teacherUid' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onSubmitAssignment?: (assignment: Assignment, content: string) => Promise<void>;
+  onGradeSubmission?: (
+    submission: Submission,
+    assignment: Assignment,
+    score: number,
+    feedback: string,
+  ) => Promise<void>;
   onEnroll: (course: Course) => void;
   onClose: () => void;
 }
@@ -56,6 +87,8 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   university,
   department,
   materials,
+  assignments = [],
+  submissions = [],
   language,
   isAuthenticated = false,
   isEnrolled,
@@ -68,12 +101,15 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   onSignIn,
   onCreateMaterial,
   onDeleteMaterial,
+  onCreateAssignment,
+  onSubmitAssignment,
+  onGradeSubmission,
   onEnroll,
   onClose,
 }) => {
   const canUseAiEndpoints = isAuthenticated && (isEnrolled || canManageMaterials);
   const t = getCopy(language);
-  const [activeTab, setActiveTab] = useState<'tutor' | 'materials' | 'exam'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'tutor' | 'materials' | 'exam' | 'assignments'>(initialTab);
   const [agentMode, setAgentMode] = useState<'auto' | 'tutor' | 'document' | 'research' | 'teacher_assistant'>('auto');
   const [promptInput, setPromptInput] = useState('');
   const [lastTutorQuery, setLastTutorQuery] = useState<string | null>(null);
@@ -126,6 +162,26 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   const [extractError, setExtractError] = useState<string | null>(null);
   const [isSavingMaterial, setIsSavingMaterial] = useState(false);
   const [deletingMaterialId, setDeletingMaterialId] = useState<string | null>(null);
+
+  // Assignments & grading state
+  const [showCreateAssignment, setShowCreateAssignment] = useState(false);
+  const [assignTitle, setAssignTitle] = useState('');
+  const [assignTitleAm, setAssignTitleAm] = useState('');
+  const [assignDueDate, setAssignDueDate] = useState('2026-12-30');
+  const [assignMaxPoints, setAssignMaxPoints] = useState(100);
+  const [assignStatus, setAssignStatus] = useState<Assignment['status']>('published');
+  const [assignInstructions, setAssignInstructions] = useState('');
+  const [assignErrors, setAssignErrors] = useState<Record<string, string>>({});
+  const [isCreatingAssign, setIsCreatingAssign] = useState(false);
+
+  const [submissionDrafts, setSubmissionDrafts] = useState<Record<string, string>>({});
+  const [submissionErrors, setSubmissionErrors] = useState<Record<string, string>>({});
+  const [submittingAssignId, setSubmittingAssignId] = useState<string | null>(null);
+
+  const [gradeScores, setGradeScores] = useState<Record<string, string>>({});
+  const [gradeFeedbacks, setGradeFeedbacks] = useState<Record<string, string>>({});
+  const [gradeErrors, setGradeErrors] = useState<Record<string, string>>({});
+  const [gradingSubId, setGradingSubId] = useState<string | null>(null);
 
   const welcomeMessage = useMemo<TutorMessage>(
     () => ({
@@ -215,6 +271,111 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     () => materials.filter((m) => m.courseId === course.id),
     [materials, course.id],
   );
+
+  const courseAssignments = useMemo(
+    () =>
+      assignments
+        .filter((a) => a.courseId === course.id && (canManageMaterials || a.status === 'published'))
+        .sort((a, b) => a.dueDateIso.localeCompare(b.dueDateIso)),
+    [assignments, course.id, canManageMaterials],
+  );
+
+  const effectiveStudentUid = currentUserUid || 'preview_guest';
+
+  async function handleCreateAssignmentSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onCreateAssignment || isCreatingAssign) return;
+    const validation = validateAssignmentInput({
+      courseId: course.id,
+      title: assignTitle,
+      titleAm: assignTitleAm,
+      instructions: assignInstructions,
+      dueDateIso: assignDueDate,
+      maxPoints: Math.round(Number(assignMaxPoints) || 0),
+      status: assignStatus,
+    });
+    setAssignErrors(validation.errors);
+    if (!validation.valid) return;
+
+    setIsCreatingAssign(true);
+    try {
+      await onCreateAssignment({
+        courseId: course.id,
+        universityId: course.universityId,
+        title: assignTitle.trim(),
+        ...(assignTitleAm.trim() ? { titleAm: assignTitleAm.trim() } : {}),
+        instructions: assignInstructions.trim(),
+        dueDateIso: assignDueDate.trim(),
+        maxPoints: Math.round(Number(assignMaxPoints) || 100),
+        status: assignStatus,
+      });
+      setAssignTitle('');
+      setAssignTitleAm('');
+      setAssignInstructions('');
+      setAssignMaxPoints(100);
+      setAssignStatus('published');
+      setAssignErrors({});
+      setShowCreateAssignment(false);
+    } finally {
+      setIsCreatingAssign(false);
+    }
+  }
+
+  async function handleStudentSubmissionSubmit(e: React.FormEvent, assignment: Assignment, existingContent?: string) {
+    e.preventDefault();
+    if (!onSubmitAssignment || submittingAssignId) return;
+    const content = (submissionDrafts[assignment.id] ?? existingContent ?? '').trim();
+    const validation = validateSubmissionInput({
+      assignmentId: assignment.id,
+      content,
+    });
+    if (!validation.valid) {
+      setSubmissionErrors((prev) => ({ ...prev, [assignment.id]: validation.errors.content || 'Invalid response.' }));
+      return;
+    }
+    setSubmissionErrors((prev) => {
+      const next = { ...prev };
+      delete next[assignment.id];
+      return next;
+    });
+    setSubmittingAssignId(assignment.id);
+    try {
+      await onSubmitAssignment(assignment, content);
+    } finally {
+      setSubmittingAssignId(null);
+    }
+  }
+
+  async function handleTeacherGradeSubmit(e: React.FormEvent, submission: Submission, assignment: Assignment) {
+    e.preventDefault();
+    if (!onGradeSubmission || gradingSubId) return;
+    const rawScore = gradeScores[submission.id] ?? (typeof submission.score === 'number' ? String(submission.score) : '');
+    const parsedScore = rawScore === '' ? NaN : Number(rawScore);
+    const feedback = gradeFeedbacks[submission.id] ?? submission.feedback ?? '';
+    const validation = validateGradeInput({
+      score: Number.isFinite(parsedScore) ? Math.round(parsedScore) : -1,
+      maxPoints: assignment.maxPoints,
+      feedback,
+    });
+    if (!validation.valid) {
+      setGradeErrors((prev) => ({
+        ...prev,
+        [submission.id]: validation.errors.score || validation.errors.feedback || 'Invalid grade.',
+      }));
+      return;
+    }
+    setGradeErrors((prev) => {
+      const next = { ...prev };
+      delete next[submission.id];
+      return next;
+    });
+    setGradingSubId(submission.id);
+    try {
+      await onGradeSubmission(submission, assignment, Math.round(parsedScore), feedback.trim());
+    } finally {
+      setGradingSubId(null);
+    }
+  }
 
   function readFileAsBase64(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -745,6 +906,17 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
               }`}
             >
               {language === 'am' ? 'የልምምድ ፈተና' : 'Practice Exam'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('assignments')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                activeTab === 'assignments'
+                  ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              {language === 'am' ? `የቤት ሥራ (${courseAssignments.length})` : `Assignments (${courseAssignments.length})`}
             </button>
           </div>
 
@@ -1385,6 +1557,413 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                       Check Answers
                     </button>
                   </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'assignments' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                    {language === 'am' ? 'የኮርስ የቤት ሥራዎች እና ምዘና' : 'Course Assignments & Rubric Grading'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {canManageMaterials
+                      ? language === 'am'
+                        ? 'የቤት ሥራ ይፍጠሩ እና የተማሪዎችን መልስ በነጥብና አስተያየት ይመዝኑ።'
+                        : 'Publish coursework and evaluate student submissions with scores and feedback.'
+                      : language === 'am'
+                        ? 'የተሰጡ የቤት ሥራዎችን ይመልከቱ፣ መልስዎን ይላኩ እና የመምህሩን ግምገማ ይከታተሉ።'
+                        : 'Review published coursework, submit your work, and inspect graded feedback.'}
+                  </p>
+                </div>
+                {canManageMaterials && onCreateAssignment && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateAssignment((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t.createAssignmentAction}</span>
+                  </button>
+                )}
+              </div>
+
+              {canManageMaterials && onCreateAssignment && showCreateAssignment && (
+                <form
+                  onSubmit={handleCreateAssignmentSubmit}
+                  className="p-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 space-y-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#0F2D52] dark:text-slate-200">
+                      {t.createAssignmentAction}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateAssignment(false)}
+                      className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    >
+                      {language === 'am' ? 'ዝጋ' : 'Close'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="assign-title-input" className="block text-xs font-medium mb-1">
+                        {language === 'am' ? 'ርዕስ (እንግሊዝኛ)' : 'Assignment Title (English)'}
+                      </label>
+                      <input
+                        id="assign-title-input"
+                        type="text"
+                        value={assignTitle}
+                        onChange={(e) => setAssignTitle(e.target.value)}
+                        placeholder="Lab 02: Dynamic Programming Trace"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                      {assignErrors.title && <p className="text-xs text-red-600 mt-1">{assignErrors.title}</p>}
+                    </div>
+                    <div>
+                      <label htmlFor="assign-title-am-input" className="block text-xs font-medium mb-1">
+                        {language === 'am' ? 'ርዕስ በአማርኛ (አማራጭ)' : 'Title in Amharic (Optional)'}
+                      </label>
+                      <input
+                        id="assign-title-am-input"
+                        type="text"
+                        value={assignTitleAm}
+                        onChange={(e) => setAssignTitleAm(e.target.value)}
+                        placeholder="ላብ 02፡ ተለዋዋጭ ፕሮግራሚንግ"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="assign-due-input" className="block text-xs font-medium mb-1">
+                          {language === 'am' ? 'የማስረከቢያ ቀን' : 'Due Date'}
+                        </label>
+                        <input
+                          id="assign-due-input"
+                          type="date"
+                          value={assignDueDate}
+                          onChange={(e) => setAssignDueDate(e.target.value)}
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        />
+                        {assignErrors.dueDateIso && (
+                          <p className="text-xs text-red-600 mt-1">{assignErrors.dueDateIso}</p>
+                        )}
+                      </div>
+                      <div>
+                        <label htmlFor="assign-points-input" className="block text-xs font-medium mb-1">
+                          {language === 'am' ? 'ጠቅላላ ነጥብ' : 'Max Points'}
+                        </label>
+                        <input
+                          id="assign-points-input"
+                          type="number"
+                          min={1}
+                          max={1000}
+                          value={assignMaxPoints}
+                          onChange={(e) => setAssignMaxPoints(Number(e.target.value))}
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg tabular-nums"
+                        />
+                        {assignErrors.maxPoints && (
+                          <p className="text-xs text-red-600 mt-1">{assignErrors.maxPoints}</p>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="assign-status-select" className="block text-xs font-medium mb-1">
+                        {language === 'am' ? 'ሁኔታ' : 'Publication Status'}
+                      </label>
+                      <select
+                        id="assign-status-select"
+                        value={assignStatus}
+                        onChange={(e) => setAssignStatus(e.target.value as Assignment['status'])}
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      >
+                        <option value="published">Published (Visible to Enrolled Students)</option>
+                        <option value="draft">Draft (Instructor Only)</option>
+                        <option value="closed">Closed (No New Submissions)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="assign-instructions-input" className="block text-xs font-medium mb-1">
+                      {language === 'am' ? 'መመሪያ እና የምዘና መስፈርት' : 'Instructions & Rubric Prompt'}
+                    </label>
+                    <textarea
+                      id="assign-instructions-input"
+                      rows={3}
+                      value={assignInstructions}
+                      onChange={(e) => setAssignInstructions(e.target.value)}
+                      placeholder="Describe deliverables, problem statements, and grading criteria..."
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {assignErrors.instructions && (
+                      <p className="text-xs text-red-600 mt-1">{assignErrors.instructions}</p>
+                    )}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={isCreatingAssign}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-lg transition-colors cursor-pointer"
+                    >
+                      {isCreatingAssign && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                      <span>{t.createAssignmentAction}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {courseAssignments.length === 0 ? (
+                <div className="p-8 text-center border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-500">
+                  {language === 'am'
+                    ? 'ለዚህ ኮርስ እስካሁን የተለቀቀ የቤት ሥራ የለም።'
+                    : 'No coursework assignments published for this course yet.'}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {courseAssignments.map((assign) => {
+                    const assignSubs = submissions.filter((s) => s.assignmentId === assign.id);
+                    const mySub = assignSubs.find((s) => s.studentUid === effectiveStudentUid);
+                    const draftText = submissionDrafts[assign.id] ?? mySub?.content ?? '';
+
+                    return (
+                      <div
+                        key={assign.id}
+                        className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-4"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
+                              <span className="inline-flex items-center gap-1 font-medium text-[#0D9488]">
+                                <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Due {assign.dueDateIso}</span>
+                              </span>
+                              <span>·</span>
+                              <span className="font-mono-tabular font-semibold">{assign.maxPoints} pts</span>
+                              <span>·</span>
+                              <span className="capitalize">{assign.status}</span>
+                            </div>
+                            <h4 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                              {language === 'am' && assign.titleAm ? assign.titleAm : assign.title}
+                            </h4>
+                          </div>
+
+                          {mySub && (
+                            <div className="text-xs font-medium px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 tabular-nums">
+                              {mySub.status === 'graded'
+                                ? `${language === 'am' ? 'ውጤት' : 'Graded'}: ${mySub.score ?? 0} / ${assign.maxPoints}`
+                                : language === 'am'
+                                  ? 'ተልኳል (በመጠባበቅ ላይ)'
+                                  : 'Submitted · Pending Grade'}
+                            </div>
+                          )}
+                        </div>
+
+                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
+                          {assign.instructions}
+                        </p>
+
+                        {/* Student Submission & Feedback Panel */}
+                        {!canManageMaterials && (
+                          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                            {mySub?.status === 'graded' ? (
+                              <div className="p-4 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                                <div className="flex items-center justify-between text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <Award className="w-4 h-4" aria-hidden="true" />
+                                    <span>
+                                      {language === 'am' ? 'የመምህሩ ምዘና' : 'Instructor Evaluation'}
+                                    </span>
+                                  </span>
+                                  <span className="font-mono-tabular">
+                                    {mySub.score ?? 0} / {assign.maxPoints}
+                                  </span>
+                                </div>
+                                {mySub.feedback && (
+                                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                                    {mySub.feedback}
+                                  </p>
+                                )}
+                                <div className="text-xs text-slate-500 dark:text-slate-400 pt-1 border-t border-emerald-200/70 dark:border-emerald-800/60">
+                                  <span className="font-medium">Submitted answer:</span> {mySub.content}
+                                </div>
+                              </div>
+                            ) : !isEnrolled ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-3 rounded-lg">
+                                <span>
+                                  {language === 'am'
+                                    ? 'መልስ ለመላክ በመጀመሪያ በዚህ ኮርስ ይመዝገቡ።'
+                                    : 'Enroll in this course to submit coursework responses.'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => onEnroll(course)}
+                                  className="px-3 py-1.5 bg-[#0D9488] hover:bg-[#0f766e] text-white font-medium rounded-lg cursor-pointer"
+                                >
+                                  {t.enrollAction}
+                                </button>
+                              </div>
+                            ) : assign.status === 'published' && onSubmitAssignment ? (
+                              <form
+                                onSubmit={(e) => handleStudentSubmissionSubmit(e, assign, mySub?.content)}
+                                className="space-y-2"
+                              >
+                                <label
+                                  htmlFor={`sub-input-${assign.id}`}
+                                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                                >
+                                  {language === 'am' ? 'የእርስዎ መልስ / መፍትሔ' : 'Your Coursework Response'}
+                                </label>
+                                <textarea
+                                  id={`sub-input-${assign.id}`}
+                                  rows={3}
+                                  value={draftText}
+                                  onChange={(e) =>
+                                    setSubmissionDrafts((prev) => ({ ...prev, [assign.id]: e.target.value }))
+                                  }
+                                  placeholder={
+                                    language === 'am'
+                                      ? 'መልስዎን፣ ስሌትዎን ወይም የፕሮጀክት ማጠቃለያዎን እዚህ ይጻፉ...'
+                                      : 'Write your solution, analysis, or lab summary...'
+                                  }
+                                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                                />
+                                {submissionErrors[assign.id] && (
+                                  <p className="text-xs text-red-600">{submissionErrors[assign.id]}</p>
+                                )}
+                                <div className="flex justify-end">
+                                  <button
+                                    type="submit"
+                                    disabled={submittingAssignId === assign.id}
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] disabled:opacity-50 text-white rounded-lg transition-colors cursor-pointer"
+                                  >
+                                    <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>{mySub ? t.resubmitWorkAction : t.submitWorkAction}</span>
+                                  </button>
+                                </div>
+                              </form>
+                            ) : null}
+                          </div>
+                        )}
+
+                        {/* Teacher / Admin Grading Roster */}
+                        {canManageMaterials && (
+                          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                              {language === 'am'
+                                ? `የተማሪዎች መልስ (${assignSubs.length})`
+                                : `Student Submissions (${assignSubs.length})`}
+                            </div>
+                            {assignSubs.length === 0 ? (
+                              <p className="text-xs text-slate-500">
+                                {language === 'am'
+                                  ? 'እስካሁን የተላከ መልስ የለም።'
+                                  : 'No student submissions recorded for this assignment yet.'}
+                              </p>
+                            ) : (
+                              <div className="space-y-3">
+                                {assignSubs.map((sub) => {
+                                  const scoreVal =
+                                    gradeScores[sub.id] ??
+                                    (typeof sub.score === 'number' ? String(sub.score) : '');
+                                  const fbVal = gradeFeedbacks[sub.id] ?? sub.feedback ?? '';
+
+                                  return (
+                                    <form
+                                      key={sub.id}
+                                      onSubmit={(e) => handleTeacherGradeSubmit(e, sub, assign)}
+                                      className="p-3.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <span className="font-semibold text-slate-900 dark:text-white">
+                                          {sub.studentName}
+                                        </span>
+                                        <span
+                                          className={`font-medium capitalize ${
+                                            sub.status === 'graded'
+                                              ? 'text-emerald-700 dark:text-emerald-300'
+                                              : 'text-amber-700 dark:text-amber-300'
+                                          }`}
+                                        >
+                                          {sub.status === 'graded'
+                                            ? `Graded (${sub.score ?? 0}/${assign.maxPoints})`
+                                            : 'Needs Grading'}
+                                        </span>
+                                      </div>
+                                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
+                                        {sub.content}
+                                      </p>
+                                      {onGradeSubmission && (
+                                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                                          <div className="sm:col-span-3">
+                                            <label
+                                              htmlFor={`grade-score-${sub.id}`}
+                                              className="block text-[11px] font-medium text-slate-500 mb-1"
+                                            >
+                                              Score (0–{assign.maxPoints})
+                                            </label>
+                                            <input
+                                              id={`grade-score-${sub.id}`}
+                                              type="number"
+                                              min={0}
+                                              max={assign.maxPoints}
+                                              value={scoreVal}
+                                              onChange={(e) =>
+                                                setGradeScores((prev) => ({
+                                                  ...prev,
+                                                  [sub.id]: e.target.value,
+                                                }))
+                                              }
+                                              className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md tabular-nums"
+                                            />
+                                          </div>
+                                          <div className="sm:col-span-6">
+                                            <label
+                                              htmlFor={`grade-fb-${sub.id}`}
+                                              className="block text-[11px] font-medium text-slate-500 mb-1"
+                                            >
+                                              Feedback
+                                            </label>
+                                            <input
+                                              id={`grade-fb-${sub.id}`}
+                                              type="text"
+                                              value={fbVal}
+                                              onChange={(e) =>
+                                                setGradeFeedbacks((prev) => ({
+                                                  ...prev,
+                                                  [sub.id]: e.target.value,
+                                                }))
+                                              }
+                                              placeholder="Concise rubric feedback..."
+                                              className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                                            />
+                                          </div>
+                                          <div className="sm:col-span-3 flex items-end">
+                                            <button
+                                              type="submit"
+                                              disabled={gradingSubId === sub.id}
+                                              className="w-full px-3 py-1.5 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-md transition-colors cursor-pointer"
+                                            >
+                                              {gradingSubId === sub.id ? 'Saving...' : t.saveGradeAction}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+                                      {gradeErrors[sub.id] && (
+                                        <p className="text-xs text-red-600">{gradeErrors[sub.id]}</p>
+                                      )}
+                                    </form>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

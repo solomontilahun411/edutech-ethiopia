@@ -2,39 +2,61 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { auth, logOut, signInWithGoogle, testConnection } from './lib/firebase';
 import {
+  createAssignmentRecord,
   createCourseRecord,
   createDepartmentRecord,
   createMaterialRecord,
+  createNotificationRecord,
   createUniversityRecord,
   deleteDepartmentRecord,
   deleteMaterialRecord,
   enrollStudentInCourse,
   ensureUserProfile,
+  gradeSubmissionRecord,
+  listAiUsageForUser,
+  listAssignmentsForUser,
   listAuditLogsForSuperAdmin,
   listCourses,
   listDepartments,
+  listLearningProgressForUser,
   listMaterialsForUser,
   listStudentEnrollments,
+  listSubmissionsForUser,
   listUniversities,
+  listUserNotifications,
   listUsersForAdmin,
+  markNotificationRead,
   seedEthiopianCatalogToFirestore,
+  submitAssignmentWork,
   updateOwnAcademicProfile,
   updateUserRoleByAdmin,
 } from './lib/firestoreService';
 import { canManageCourses, sanitizeMaterialPayload } from './lib/academicRules';
+import { countUnreadNotifications } from './lib/learningAnalytics';
 import {
+  SEED_AI_USAGE,
+  SEED_ASSIGNMENTS,
   SEED_COURSES,
   SEED_DEPARTMENTS,
+  SEED_LEARNING_PROGRESS,
   SEED_MATERIALS,
+  SEED_NOTIFICATIONS,
+  SEED_PREVIEW_ENROLLMENTS,
+  SEED_SUBMISSIONS,
   SEED_UNIVERSITIES,
 } from './lib/seedData';
 import type {
+  AiUsageRecord,
+  Assignment,
   AuditLogEntry,
   Course,
   Department,
   Enrollment,
   LanguageCode,
   LearningMaterial,
+  LearningProgress,
+  NotificationRecord,
+  Submission,
   University,
   UserProfile,
   UserRole,
@@ -42,7 +64,7 @@ import type {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TopNav } from './components/TopNav';
 import { LandingView } from './components/LandingView';
-import { WorkspacePortal } from './components/WorkspacePortal';
+import { WorkspacePortal, type WorkspaceTab } from './components/WorkspacePortal';
 import { CourseWorkspaceModal } from './components/CourseWorkspaceModal';
 import { ArchitectureDocsView } from './components/ArchitectureDocsView';
 
@@ -73,12 +95,18 @@ export default function App() {
   const [departments, setDepartments] = useState<Department[]>(SEED_DEPARTMENTS);
   const [courses, setCourses] = useState<Course[]>(SEED_COURSES);
   const [materials, setMaterials] = useState<LearningMaterial[]>(SEED_MATERIALS);
-  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [enrollments, setEnrollments] = useState<Enrollment[]>(SEED_PREVIEW_ENROLLMENTS);
+  const [assignments, setAssignments] = useState<Assignment[]>(SEED_ASSIGNMENTS);
+  const [submissions, setSubmissions] = useState<Submission[]>(SEED_SUBMISSIONS);
+  const [learningProgress, setLearningProgress] = useState<LearningProgress[]>(SEED_LEARNING_PROGRESS);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>(SEED_NOTIFICATIONS);
+  const [aiUsage, setAiUsage] = useState<AiUsageRecord[]>(SEED_AI_USAGE);
   const [usersList, setUsersList] = useState<UserProfile[]>([PREVIEW_USER]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
+  const [requestedWorkspaceTab, setRequestedWorkspaceTab] = useState<WorkspaceTab | undefined>(undefined);
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
-  const [selectedCourseTab, setSelectedCourseTab] = useState<'tutor' | 'materials' | 'exam'>('tutor');
+  const [selectedCourseTab, setSelectedCourseTab] = useState<'tutor' | 'materials' | 'exam' | 'assignments'>('tutor');
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const showToast = useCallback((text: string, kind: 'success' | 'error' = 'success') => {
@@ -92,27 +120,46 @@ export default function App() {
 
   const loadFirestoreCatalog = useCallback(async (profile: UserProfile) => {
     try {
-      const [univRows, deptRows, courseRows, enrollRows] = await Promise.all([
+      const [
+        univRows,
+        deptRows,
+        courseRows,
+        enrollRows,
+        notifRows,
+        progressRows,
+        usageRows,
+        submissionRows,
+      ] = await Promise.all([
         listUniversities(),
         listDepartments(),
         listCourses(),
         listStudentEnrollments(profile.uid),
+        listUserNotifications(profile.uid).catch(() => [] as NotificationRecord[]),
+        listLearningProgressForUser(profile).catch(() => [] as LearningProgress[]),
+        listAiUsageForUser(profile).catch(() => [] as AiUsageRecord[]),
+        listSubmissionsForUser(profile).catch(() => [] as Submission[]),
       ]);
 
       if (univRows.length > 0) setUniversities(univRows);
       if (deptRows.length > 0) setDepartments(deptRows);
       if (courseRows.length > 0) setCourses(courseRows);
       setEnrollments(enrollRows);
+      setNotifications(notifRows);
+      setLearningProgress(progressRows);
+      setAiUsage(usageRows);
+      setSubmissions(submissionRows);
 
       const activeCourseIds = enrollRows
         .filter((e) => e.status === 'active')
         .map((e) => e.courseId);
-      const matRows = await listMaterialsForUser(profile, activeCourseIds);
-      if (courseRows.length > 0) {
-        setMaterials(matRows);
-      } else if (matRows.length > 0) {
+      const [matRows, assignRows] = await Promise.all([
+        listMaterialsForUser(profile, activeCourseIds),
+        listAssignmentsForUser(profile, activeCourseIds).catch(() => [] as Assignment[]),
+      ]);
+      if (courseRows.length > 0 || matRows.length > 0) {
         setMaterials(matRows);
       }
+      setAssignments(assignRows);
 
       if (profile.role === 'admin' || profile.role === 'super_admin') {
         const users = await listUsersForAdmin(profile);
@@ -153,8 +200,13 @@ export default function App() {
         }
       } else {
         setUserProfile(PREVIEW_USER);
-        setEnrollments([]);
+        setEnrollments(SEED_PREVIEW_ENROLLMENTS);
         setMaterials(SEED_MATERIALS);
+        setAssignments(SEED_ASSIGNMENTS);
+        setSubmissions(SEED_SUBMISSIONS);
+        setLearningProgress(SEED_LEARNING_PROGRESS);
+        setNotifications(SEED_NOTIFICATIONS);
+        setAiUsage(SEED_AI_USAGE);
         setUsersList([PREVIEW_USER]);
         setAuditLogs([]);
       }
@@ -165,6 +217,10 @@ export default function App() {
   const enrolledCourseIds = useMemo(
     () => new Set(enrollments.map((e) => e.courseId)),
     [enrollments],
+  );
+  const unreadNotificationsCount = useMemo(
+    () => countUnreadNotifications(notifications),
+    [notifications],
   );
 
   const univMap = useMemo(() => new Map(universities.map((u) => [u.id, u])), [universities]);
@@ -213,9 +269,35 @@ export default function App() {
             course.id,
           ]),
         );
-        const refreshedMaterials = await listMaterialsForUser(userProfile, updatedEnrolledIds);
+        const [refreshedMaterials, refreshedAssignments] = await Promise.all([
+          listMaterialsForUser(userProfile, updatedEnrolledIds),
+          listAssignmentsForUser(userProfile, updatedEnrolledIds).catch(() => assignments),
+        ]);
         if (refreshedMaterials.length > 0) {
           setMaterials(refreshedMaterials);
+        }
+        setAssignments(refreshedAssignments);
+        const notifId = await createNotificationRecord({
+          recipientUid: userProfile.uid,
+          universityId: course.universityId,
+          title: `Enrolled in ${course.code}`,
+          body: `You are now enrolled in ${course.title}. Explore grounded materials, assignments, and practice exams.`,
+          type: 'system',
+        }).catch(() => null);
+        if (notifId) {
+          setNotifications((prev) => [
+            {
+              id: notifId,
+              recipientUid: userProfile.uid,
+              universityId: course.universityId,
+              title: `Enrolled in ${course.code}`,
+              body: `You are now enrolled in ${course.title}. Explore grounded materials, assignments, and practice exams.`,
+              type: 'system',
+              isRead: false,
+              createdAt: new Date().toISOString(),
+            },
+            ...prev,
+          ]);
         }
         showToast(`Enrolled in ${course.code}.`);
       } catch (err: unknown) {
@@ -234,6 +316,19 @@ export default function App() {
           status: 'active',
           progressPercent: 0,
         },
+      ]);
+      setNotifications((prev) => [
+        {
+          id: `notif_enroll_${Date.now().toString(36)}`,
+          recipientUid: userProfile.uid,
+          universityId: course.universityId,
+          title: `Enrolled in ${course.code}`,
+          body: `You are now enrolled in ${course.title} (Preview).`,
+          type: 'system',
+          isRead: false,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
       ]);
       showToast(`Enrolled in ${course.code} (Preview).`);
     }
@@ -310,6 +405,192 @@ export default function App() {
     showToast(firebaseUser ? 'Course material removed.' : 'Course material removed (Preview).');
   }
 
+  async function handleCreateAssignment(
+    payload: Omit<Assignment, 'id' | 'teacherUid' | 'createdAt' | 'updatedAt'>,
+  ) {
+    if (firebaseUser) {
+      const id = await createAssignmentRecord(userProfile, payload);
+      setAssignments((prev) => [
+        {
+          id,
+          ...payload,
+          teacherUid: userProfile.uid,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      showToast(`Published assignment "${payload.title}".`);
+    } else {
+      const id = `assign_${Date.now().toString(36)}`;
+      setAssignments((prev) => [
+        {
+          id,
+          ...payload,
+          teacherUid: userProfile.uid,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      if (payload.status === 'published') {
+        setNotifications((prev) => [
+          {
+            id: `notif_assign_${Date.now().toString(36)}`,
+            recipientUid: userProfile.uid,
+            universityId: payload.universityId,
+            title: `New Coursework Published · ${payload.title}`,
+            body: `Due ${payload.dueDateIso} (${payload.maxPoints} pts).`,
+            type: 'assignment',
+            isRead: false,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+      }
+      showToast(`Saved assignment "${payload.title}" (Preview).`);
+    }
+  }
+
+  async function handleSubmitAssignment(assignment: Assignment, content: string) {
+    const cleanContent = content.trim();
+    const nowIso = new Date().toISOString();
+    const expectedId = `${assignment.id}_${userProfile.uid}`;
+
+    if (firebaseUser) {
+      const id = await submitAssignmentWork(userProfile, assignment, cleanContent);
+      setSubmissions((prev) => {
+        const exists = prev.some((s) => s.id === id);
+        if (exists) {
+          return prev.map((s) =>
+            s.id === id ? { ...s, content: cleanContent, status: 'submitted', updatedAt: nowIso } : s,
+          );
+        }
+        return [
+          {
+            id,
+            assignmentId: assignment.id,
+            courseId: assignment.courseId,
+            universityId: assignment.universityId,
+            studentUid: userProfile.uid,
+            studentName: userProfile.displayName,
+            content: cleanContent,
+            status: 'submitted',
+            submittedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          ...prev,
+        ];
+      });
+      showToast(`Submitted work for "${assignment.title}".`);
+    } else {
+      setSubmissions((prev) => {
+        const exists = prev.some((s) => s.id === expectedId);
+        if (exists) {
+          return prev.map((s) =>
+            s.id === expectedId ? { ...s, content: cleanContent, status: 'submitted', updatedAt: nowIso } : s,
+          );
+        }
+        return [
+          {
+            id: expectedId,
+            assignmentId: assignment.id,
+            courseId: assignment.courseId,
+            universityId: assignment.universityId,
+            studentUid: userProfile.uid,
+            studentName: userProfile.displayName,
+            content: cleanContent,
+            status: 'submitted',
+            submittedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          ...prev,
+        ];
+      });
+      showToast(`Submitted work for "${assignment.title}" (Preview).`);
+    }
+  }
+
+  async function handleGradeSubmission(
+    submission: Submission,
+    assignment: Assignment,
+    score: number,
+    feedback: string,
+  ) {
+    const cleanScore = Math.max(0, Math.min(assignment.maxPoints, Math.round(score)));
+    const cleanFeedback = feedback.trim();
+    const nowIso = new Date().toISOString();
+
+    if (firebaseUser) {
+      await gradeSubmissionRecord(userProfile, submission, cleanScore, cleanFeedback, assignment.title);
+      setSubmissions((prev) =>
+        prev.map((s) =>
+          s.id === submission.id
+            ? {
+                ...s,
+                score: cleanScore,
+                feedback: cleanFeedback,
+                gradedByUid: userProfile.uid,
+                status: 'graded',
+                updatedAt: nowIso,
+              }
+            : s,
+        ),
+      );
+      showToast(`Graded ${submission.studentName} (${cleanScore}/${assignment.maxPoints}).`);
+    } else {
+      setSubmissions((prev) =>
+        prev.map((s) =>
+          s.id === submission.id
+            ? {
+                ...s,
+                score: cleanScore,
+                feedback: cleanFeedback,
+                gradedByUid: userProfile.uid,
+                status: 'graded',
+                updatedAt: nowIso,
+              }
+            : s,
+        ),
+      );
+      if (submission.studentUid === userProfile.uid) {
+        setNotifications((prev) => [
+          {
+            id: `notif_grade_${Date.now().toString(36)}`,
+            recipientUid: userProfile.uid,
+            universityId: submission.universityId,
+            title: `Assignment Graded: ${assignment.title} (${cleanScore}/${assignment.maxPoints})`,
+            body: cleanFeedback || `Your grade of ${cleanScore} points has been posted.`,
+            type: 'grade',
+            isRead: false,
+            createdAt: nowIso,
+          },
+          ...prev,
+        ]);
+      }
+      showToast(`Graded ${submission.studentName} (${cleanScore}/${assignment.maxPoints}) (Preview).`);
+    }
+  }
+
+  async function handleMarkNotificationRead(notificationId: string) {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === notificationId ? { ...n, isRead: true } : n)),
+    );
+    if (firebaseUser) {
+      await markNotificationRead(notificationId).catch(() => {});
+    }
+  }
+
+  async function handleMarkAllNotificationsRead() {
+    const unreadIds = notifications.filter((n) => !n.isRead).map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    if (firebaseUser) {
+      await Promise.all(unreadIds.map((id) => markNotificationRead(id).catch(() => {})));
+    }
+    showToast(language === 'am' ? 'ሁሉም ማሳወቂያዎች እንደተነበቡ ምልክት ተደርጓል።' : 'Marked all notifications as read.');
+  }
+
   async function handleSaveProfile(updates: {
     displayName: string;
     universityId?: string;
@@ -359,8 +640,13 @@ export default function App() {
           language={language}
           isAuthenticated={Boolean(firebaseUser)}
           activeScreen={activeScreen}
+          unreadNotificationsCount={unreadNotificationsCount}
           onNavigateLanding={handleNavigateLanding}
           onOpenWorkspace={() => setActiveScreen('workspace')}
+          onOpenNotifications={() => {
+            setRequestedWorkspaceTab('notifications');
+            setActiveScreen('workspace');
+          }}
           onOpenArchitecture={() => setActiveScreen('architecture')}
           onPrimaryAuthAction={() => {
             if (firebaseUser) {
@@ -403,9 +689,16 @@ export default function App() {
             courses={courses}
             materials={materials}
             enrollments={enrollments}
+            assignments={assignments}
+            submissions={submissions}
+            learningProgress={learningProgress}
+            notifications={notifications}
+            aiUsage={aiUsage}
             usersList={usersList}
             auditLogs={auditLogs}
             previewRole={previewRole}
+            requestedTab={requestedWorkspaceTab}
+            onClearRequestedTab={() => setRequestedWorkspaceTab(undefined)}
             onChangePreviewRole={setPreviewRole}
             onChangeLanguage={setLanguage}
             onToggleDarkMode={() => setDarkMode((d) => !d)}
@@ -422,6 +715,8 @@ export default function App() {
               setSelectedCourseTab(tab);
               setSelectedCourse(course);
             }}
+            onMarkNotificationRead={handleMarkNotificationRead}
+            onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
             onSeedCatalog={handleSeedCatalog}
           />
         )}
@@ -439,6 +734,8 @@ export default function App() {
             university={univMap.get(selectedCourse.universityId)}
             department={deptMap.get(selectedCourse.departmentId)}
             materials={materials}
+            assignments={assignments}
+            submissions={submissions}
             language={language}
             isAuthenticated={Boolean(firebaseUser)}
             isEnrolled={enrolledCourseIds.has(selectedCourse.id)}
@@ -451,6 +748,9 @@ export default function App() {
             onSignIn={handleSignIn}
             onCreateMaterial={handleCreateMaterial}
             onDeleteMaterial={handleDeleteMaterial}
+            onCreateAssignment={handleCreateAssignment}
+            onSubmitAssignment={handleSubmitAssignment}
+            onGradeSubmission={handleGradeSubmission}
             onEnroll={handleEnrollCourse}
             onClose={() => setSelectedCourse(null)}
           />

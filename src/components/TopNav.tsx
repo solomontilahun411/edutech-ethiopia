@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { Bell, Menu, X } from 'lucide-react';
 import type { LanguageCode } from '../types/academic';
 import { getCopy } from '../lib/i18n';
 
@@ -7,8 +7,10 @@ interface TopNavProps {
   language: LanguageCode;
   isAuthenticated: boolean;
   activeScreen: 'landing' | 'workspace' | 'architecture';
+  unreadNotificationsCount?: number;
   onNavigateLanding: (sectionId?: string) => void;
   onOpenWorkspace: () => void;
+  onOpenNotifications?: () => void;
   onOpenArchitecture: () => void;
   onPrimaryAuthAction: () => void;
 }
@@ -17,8 +19,10 @@ export const TopNav: React.FC<TopNavProps> = ({
   language,
   isAuthenticated,
   activeScreen,
+  unreadNotificationsCount = 0,
   onNavigateLanding,
   onOpenWorkspace,
+  onOpenNotifications,
   onOpenArchitecture,
   onPrimaryAuthAction,
 }) => {
@@ -100,8 +104,26 @@ export const TopNav: React.FC<TopNavProps> = ({
           </button>
         </nav>
 
-        {/* Zone 3: 1 Primary CTA (+ mobile drawer toggle below md) */}
+        {/* Zone 3: Primary CTA + Notifications button (+ mobile drawer toggle below md) */}
         <div className="flex items-center gap-2 shrink-0">
+          {onOpenNotifications && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenNotifications();
+              }}
+              aria-label={`${t.portalNotifications} (${unreadNotificationsCount} unread)`}
+              className="relative p-2 rounded-lg text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors cursor-pointer"
+            >
+              <Bell className="w-4 h-4" aria-hidden="true" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded bg-[#0D9488] text-white text-[10px] font-mono-tabular font-bold flex items-center justify-center">
+                  {unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
