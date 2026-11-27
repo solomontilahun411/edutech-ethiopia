@@ -9,6 +9,7 @@ import {
 import { retrieveRelevantMaterials } from '../../lib/academicRules';
 import { hybridRankMaterialChunks, splitMaterialIntoChunks } from '../../lib/chunking';
 import { gradeExamLocally, normalizeQuestionType } from '../../lib/examRunner';
+import { isValidTeacherArtifactType } from '../../lib/teacherReports';
 import type { Course, ExamQuestion, GroundedPassage, LearningMaterial, MaterialChunk } from '../../types/academic';
 import {
   detectDocumentKind,
@@ -25,6 +26,8 @@ import {
   type ExamGradeAiOutput,
   type PdfExtractAiInput,
   type PdfExtractAiOutput,
+  type TeacherAssistantAiInput,
+  type TeacherAssistantAiOutput,
   type TutorAiInput,
   type TutorAiOutput,
 } from '../geminiService';
@@ -57,6 +60,7 @@ export interface AiRoutesDeps {
   runExamAi: (input: ExamAiInput) => Promise<ExamAiOutput>;
   runExamGradeAi?: (input: ExamGradeAiInput) => Promise<ExamGradeAiOutput>;
   runPdfExtractAi: (input: PdfExtractAiInput) => Promise<PdfExtractAiOutput>;
+  runTeacherAssistantAi?: (input: TeacherAssistantAiInput) => Promise<TeacherAssistantAiOutput>;
 }
 
 async function retrieveGroundedCourseContext(params: {
@@ -747,6 +751,104 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
         });
       } catch (error: unknown) {
         console.error('Material extraction error:', error);
+        const formatted = formatGeminiError(error);
+        res.status(formatted.status).json({ error: formatted.message, retryable: formatted.retryable });
+      }
+    },
+  );
+
+  router.post(
+    '/ai/teacher-assistant',
+    deps.requireAuth,
+    requireRoles(['teacher', 'admin', 'super_admin']),
+    deps.aiRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const caller = req.caller!;
+        const courseId = sanitizePromptInput(req.body?.courseId, 128);
+        if (!isValidResourceId(courseId)) {
+          res.status(400).json({ error: 'A valid courseId is required.' });
+          return;
+        }
+
+        const rawArtifactType = sanitizePromptInput(req.body?.artifactType, 32).toLowerCase();
+        if (!isValidTeacherArtifactType(rawArtifactType)) {
+          res.status(400).json({ error: 'artifactType must be syllabus, lesson_plan, or rubric.' });
+          return;
+        }
+
+        const language = validateLanguage(req.body?.language, 'en');
+        if (!language) {
+          res.status(400).json({ error: 'Unsupported language selection.' });
+          return;
+        }
+
+        const course = await deps.fetchCourse(courseId, caller.idToken);
+        if (!course) {
+          res.status(404).json({ error: 'Target course was not found.' });
+          return;
+        }
+
+        const perm = evaluateRolePermission(caller, ['teacher', 'admin', 'super_admin'], course.universityId);
+        if (!perm.allowed) {
+          logSecurityEvent({
+            event: 'TEACHER_ASSISTANT_TENANT_DENIED',
+            uid: caller.uid,
+            role: caller.role,
+            path: req.path,
+            ip: req.ip,
+            detail: `course=${course.id}`,
+          });
+          res.status(perm.status).json({ error: perm.reason });
+          return;
+        }
+
+        if (!deps.runTeacherAssistantAi) {
+          res.status(503).json({ error: 'Teacher Assistant service is currently unavailable.' });
+          return;
+        }
+
+        const topic = sanitizePromptInput(req.body?.topic, 260) || course.title;
+        const duration =
+          sanitizePromptInput(req.body?.duration, 60) ||
+          (rawArtifactType === 'lesson_plan' ? '90 minutes' : '14 weeks');
+        const rawCriteria = Number(req.body?.criteriaCount);
+        const criteriaCount = Number.isFinite(rawCriteria)
+          ? Math.min(Math.max(Math.round(rawCriteria), 2), 8)
+          : 4;
+
+        const [authoritativeMaterials, authoritativeChunks] = await Promise.all([
+          deps.fetchCourseMaterials(course.id, caller.idToken),
+          deps.fetchCourseChunks(course.id, caller.idToken),
+        ]);
+
+        const context = await retrieveGroundedCourseContext({
+          courseId: course.id,
+          query: `${topic} ${rawArtifactType}`,
+          materials: authoritativeMaterials,
+          chunks: authoritativeChunks,
+          embedTexts: deps.embedTexts,
+          limit: 5,
+        });
+
+        const output = await deps.runTeacherAssistantAi({
+          courseCode: course.code,
+          courseTitle: course.title,
+          artifactType: rawArtifactType,
+          topic,
+          duration,
+          criteriaCount,
+          language,
+          wrappedMaterials: wrapUntrustedReferenceMaterial(context.referenceItems),
+        });
+
+        res.json({
+          ...output,
+          retrievalMode: context.retrievalMode,
+          groundedPassages: context.groundedPassages,
+        });
+      } catch (error: unknown) {
+        console.error('Teacher assistant route error:', error);
         const formatted = formatGeminiError(error);
         res.status(formatted.status).json({ error: formatted.message, retryable: formatted.retryable });
       }
