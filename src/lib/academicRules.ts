@@ -250,15 +250,24 @@ export function validateExamQuestionEdit(question: ExamQuestion): ValidationResu
   if (prompt.length < 3 || prompt.length > 1000) {
     errors.prompt = 'Question prompt must be between 3 and 1,000 characters.';
   }
-  const cleanOptions = Array.isArray(question.options)
-    ? question.options.map((opt) => (opt || '').trim()).filter(Boolean)
-    : [];
-  if (cleanOptions.length < 2) {
-    errors.options = 'Provide at least 2 non-empty answer options.';
-  }
+  const qType = (question.type || '').trim().toLowerCase();
+  const isShortAnswer = qType === 'short_answer' || qType === 'short-answer';
   const answer = (question.correctAnswer || '').trim();
-  if (!answer || !cleanOptions.includes(answer)) {
-    errors.correctAnswer = 'Correct answer must match one of the available options.';
+
+  if (isShortAnswer) {
+    if (answer.length < 2) {
+      errors.correctAnswer = 'Provide a model rubric answer for short-answer questions.';
+    }
+  } else {
+    const cleanOptions = Array.isArray(question.options)
+      ? question.options.map((opt) => (opt || '').trim()).filter(Boolean)
+      : [];
+    if (cleanOptions.length < 2) {
+      errors.options = 'Provide at least 2 non-empty answer options.';
+    }
+    if (!answer || !cleanOptions.includes(answer)) {
+      errors.correctAnswer = 'Correct answer must match one of the available options.';
+    }
   }
   if (question.explanation && question.explanation.trim().length > 1500) {
     errors.explanation = 'Explanation must be 1,500 characters or fewer.';
