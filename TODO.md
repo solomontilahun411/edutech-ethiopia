@@ -1,0 +1,47 @@
+# EduTech Ethiopia — Development Checklist
+
+## Phase 1: Requirements & Architecture
+- [x] Analyze complete platform requirements and produce `docs/SRS.md`
+- [x] Design system architecture, ER model, and 7-agent orchestrator in `docs/ARCHITECTURE.md`
+- [x] Create 23-table normalized PostgreSQL + pgvector DDL in `docs/schema.sql`
+- [x] Define Firestore blueprint (`firebase-blueprint.json`) and security rules (`firestore.rules`)
+
+## Phase 2: Backend & Persistence Foundation
+- [x] Configure Express server with Vite middleware (`server.ts`)
+- [x] Implement rate limiting and input sanitization on AI endpoints
+- [x] Configure Firebase Authentication and strict RBAC rules (Student, Teacher, Admin, Super Admin)
+- [x] Implement immutable administrative audit logging (`auditLogs`)
+
+## Phase 3: Frontend & Bilingual Experience
+- [x] Configure EduTech Ethiopia visual tokens (`#0F2D52`, `#0D9488`, `#CA8A04`) and `Noto Sans Ethiopic` typography
+- [x] Build 3-zone Top Navigation, Light/Dark mode switch, and English / Amharic (`አማርኛ`) toggle
+- [x] Build Landing Page, Academic Preview Mode, and Role Workspace Portal
+
+## Phase 4: Universities, Departments & Courses
+- [x] Implement Ethiopian university registry CRUD & validation
+- [x] Implement academic department registry CRUD & parent integrity checks
+- [x] Implement bilingual course catalog, search/filtering, and student enrollment
+
+## Phase 5: AI Tutor, Course-Scoped RAG & Examinations
+- [x] Implement server-side `/api/ai/tutor` with course-scoped material retrieval
+- [x] Implement server-side `/api/ai/exam` structured practice exam generation
+- [ ] Add PDF/DOCX/PPTX binary extraction worker (Celery / FastAPI target)
+- [ ] Add semantic vector indexing via `gemini-embedding-2` + pgvector
+
+## Phase 6: Advanced Agentic Workflows
+- [ ] Implement persistent multi-turn LangGraph state checkpoints
+- [ ] Add Teacher human-in-the-loop exam publication approval queue
+
+## Phase 7: Analytics, Assignments & Notifications
+- [ ] Build assignment submission and rubric grading module
+- [ ] Build Learning Recommendation Engine and analytics dashboards
+
+## Phase 8: Android Application (React Native + Expo)
+- [ ] Initialize Expo mobile workspace sharing REST/Auth contracts
+- [ ] Implement offline study pack caching and mobile AI tutor
+
+## Phase 9: Testing, CI/CD & Production Deployment
+- [x] Unit-test academic validation, RBAC, and RAG isolation (`src/lib/academicRules.test.ts`)
+- [x] Lint Firestore security rules (`eslint.config.js`)
+- [x] Provide 100+ commit GitHub automation script (`scripts/git_push_milestones.sh`)
+- [ ] Configure Docker Compose and GitHub Actions CI/CD pipeline
