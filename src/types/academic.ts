@@ -102,6 +102,16 @@ export interface MaterialChunk {
   createdAt?: unknown;
 }
 
+export interface GroundedPassage {
+  chunkId: string;
+  materialId: string;
+  title: string;
+  pageNumber: number;
+  excerpt: string;
+  score: number;
+  retrievalMode: 'semantic-hybrid' | 'lexical';
+}
+
 export interface Conversation {
   id: string;
   userUid: string;

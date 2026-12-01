@@ -1,4 +1,4 @@
-import type { Course, Department, LearningMaterial, UserRole } from '../types/academic';
+import type { Course, Department, ExamQuestion, Examination, LearningMaterial, UserRole } from '../types/academic';
 
 export const ETHIOPIAN_COLLEGES = [
   {
@@ -240,6 +240,83 @@ export function validateGradeInput(input: {
     errors.feedback = 'Feedback must be 2,000 characters or fewer.';
   }
   return { valid: Object.keys(errors).length === 0, errors };
+}
+
+export const EXAM_STATUSES = ['draft', 'approved', 'published'] as const;
+
+export function validateExamQuestionEdit(question: ExamQuestion): ValidationResult {
+  const errors: Record<string, string> = {};
+  const prompt = (question.prompt || '').trim();
+  if (prompt.length < 3 || prompt.length > 1000) {
+    errors.prompt = 'Question prompt must be between 3 and 1,000 characters.';
+  }
+  const cleanOptions = Array.isArray(question.options)
+    ? question.options.map((opt) => (opt || '').trim()).filter(Boolean)
+    : [];
+  if (cleanOptions.length < 2) {
+    errors.options = 'Provide at least 2 non-empty answer options.';
+  }
+  const answer = (question.correctAnswer || '').trim();
+  if (!answer || !cleanOptions.includes(answer)) {
+    errors.correctAnswer = 'Correct answer must match one of the available options.';
+  }
+  if (question.explanation && question.explanation.trim().length > 1500) {
+    errors.explanation = 'Explanation must be 1,500 characters or fewer.';
+  }
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
+export function validateExaminationUpdate(input: {
+  title: string;
+  questions: ExamQuestion[];
+  status: string;
+}): ValidationResult {
+  const errors: Record<string, string> = {};
+  const cleanTitle = (input.title || '').trim();
+  if (cleanTitle.length < 2 || cleanTitle.length > 180) {
+    errors.title = 'Examination title must be between 2 and 180 characters.';
+  }
+  if (!EXAM_STATUSES.includes(input.status as (typeof EXAM_STATUSES)[number])) {
+    errors.status = 'Invalid examination workflow status.';
+  }
+  if (!Array.isArray(input.questions) || input.questions.length === 0) {
+    errors.questions = 'Examination must contain at least one question.';
+  } else {
+    for (let i = 0; i < input.questions.length; i++) {
+      const qResult = validateExamQuestionEdit(input.questions[i]);
+      if (!qResult.valid) {
+        const firstErr = Object.values(qResult.errors)[0] || 'Invalid question.';
+        errors.questions = `Question ${i + 1}: ${firstErr}`;
+        break;
+      }
+    }
+    const serializedLen = JSON.stringify(input.questions).length;
+    if (serializedLen > 30000) {
+      errors.questions = 'Total questions payload exceeds the 30,000-character storage limit.';
+    }
+  }
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
+export function filterExaminationsForQueue(params: {
+  examinations: Examination[];
+  role: UserRole;
+  statusFilter?: 'all' | Examination['status'];
+  courseId?: string;
+}): Examination[] {
+  const isStaff = canManageCourses(params.role);
+  return params.examinations.filter((exam) => {
+    if (!isStaff && exam.status !== 'published') {
+      return false;
+    }
+    if (params.courseId && params.courseId !== 'all' && exam.courseId !== params.courseId) {
+      return false;
+    }
+    if (params.statusFilter && params.statusFilter !== 'all' && exam.status !== params.statusFilter) {
+      return false;
+    }
+    return true;
+  });
 }
 
 export function canManageInstitutions(role: UserRole): boolean {
