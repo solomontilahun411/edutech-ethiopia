@@ -69,10 +69,18 @@ import type {
 } from './types/academic';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TopNav } from './components/TopNav';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { LandingView } from './components/LandingView';
 import { WorkspacePortal, type WorkspaceTab } from './components/WorkspacePortal';
 import { CourseWorkspaceModal } from './components/CourseWorkspaceModal';
 import { ArchitectureDocsView } from './components/ArchitectureDocsView';
+import {
+  buildOfflineStudyPack,
+  loadOfflineStudyPacks,
+  removeOfflineStudyPack,
+  saveOfflineStudyPack,
+  type OfflineStudyPack,
+} from './lib/offlineStudyPacks';
 
 const PREVIEW_USER: UserProfile = {
   uid: 'preview_guest',
@@ -115,6 +123,7 @@ export default function App() {
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
   const [selectedCourseTab, setSelectedCourseTab] = useState<'tutor' | 'materials' | 'exam' | 'assignments'>('tutor');
   const [selectedExamId, setSelectedExamId] = useState<string | undefined>(undefined);
+  const [offlinePacks, setOfflinePacks] = useState<OfflineStudyPack[]>(() => loadOfflineStudyPacks());
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const showToast = useCallback((text: string, kind: 'success' | 'error' = 'success') => {
@@ -739,6 +748,58 @@ export default function App() {
     showToast('Seeded Ethiopian universities, departments, and courses to Firestore.');
   }
 
+  const offlinePackMap = useMemo(
+    () => new Map(offlinePacks.map((p) => [p.courseId, p])),
+    [offlinePacks],
+  );
+
+  function handleSaveOfflinePack(course: Course) {
+    const univ = univMap.get(course.universityId);
+    const dept = deptMap.get(course.departmentId);
+    const pack = buildOfflineStudyPack({
+      course,
+      universityName: univ?.name || 'Ethiopian University',
+      departmentName: dept?.name,
+      materials,
+      assignments,
+      examinations,
+      role: effectiveRole,
+    });
+    const updated = saveOfflineStudyPack(pack);
+    setOfflinePacks(updated);
+    showToast(
+      language === 'am'
+        ? `${course.code} ከመስመር ውጭ ለማጥናት ተቀምጧል።`
+        : `Saved ${course.code} Offline Study Pack (${pack.materials.length} notes, ${pack.examinations.length} exams).`,
+    );
+  }
+
+  function handleRemoveOfflinePack(courseId: string) {
+    const updated = removeOfflineStudyPack(courseId);
+    setOfflinePacks(updated);
+    showToast(language === 'am' ? 'ከመስመር ውጭ የተቀመጠው ጥቅል ተሰርዟል።' : 'Removed Offline Study Pack.');
+  }
+
+  function handleOpenOfflinePack(pack: OfflineStudyPack) {
+    const existingCourse = courses.find((c) => c.id === pack.courseId);
+    const targetCourse: Course = existingCourse ?? {
+      id: pack.courseId,
+      universityId: '',
+      departmentId: '',
+      code: pack.courseCode,
+      title: pack.courseTitle,
+      titleAm: pack.courseTitleAm,
+      credits: pack.credits,
+      semester: pack.semester,
+      instructorUid: '',
+      instructorName: pack.instructorName,
+      status: 'published',
+    };
+    setSelectedExamId(undefined);
+    setSelectedCourseTab('materials');
+    setSelectedCourse(targetCourse);
+  }
+
   function handleNavigateLanding(sectionId?: string) {
     setActiveScreen('landing');
     if (sectionId) {
@@ -771,6 +832,7 @@ export default function App() {
             }
           }}
         />
+        <OfflineIndicator language={language} cachedPackCount={offlinePacks.length} />
 
         {activeScreen === 'landing' && (
           <LandingView
@@ -813,6 +875,7 @@ export default function App() {
             aiUsage={aiUsage}
             usersList={usersList}
             auditLogs={auditLogs}
+            offlinePacks={offlinePacks}
             previewRole={previewRole}
             requestedTab={requestedWorkspaceTab}
             onClearRequestedTab={() => setRequestedWorkspaceTab(undefined)}
@@ -830,6 +893,9 @@ export default function App() {
             onUpdateUserRole={handleUpdateUserRole}
             onUpdateExamination={handleUpdateExamination}
             onDeleteExamination={handleDeleteExamination}
+            onSaveOfflinePack={handleSaveOfflinePack}
+            onRemoveOfflinePack={handleRemoveOfflinePack}
+            onOpenOfflinePack={handleOpenOfflinePack}
             onOpenCourse={(course, tab = 'tutor') => {
               setSelectedExamId(undefined);
               setSelectedCourseTab(tab);
@@ -862,6 +928,7 @@ export default function App() {
             assignments={assignments}
             submissions={submissions}
             examinations={examinations}
+            offlinePack={offlinePackMap.get(selectedCourse.id) ?? null}
             language={language}
             isAuthenticated={Boolean(firebaseUser)}
             isEnrolled={enrolledCourseIds.has(selectedCourse.id)}
@@ -881,6 +948,8 @@ export default function App() {
             onCreateExamination={handleCreateExamination}
             onUpdateExamination={handleUpdateExamination}
             onDeleteExamination={handleDeleteExamination}
+            onSaveOfflinePack={handleSaveOfflinePack}
+            onRemoveOfflinePack={handleRemoveOfflinePack}
             onEnroll={handleEnrollCourse}
             onClose={() => {
               setSelectedCourse(null);
