@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Download,
   FileCheck2,
   FileText,
@@ -14,12 +15,14 @@ import {
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
   Sparkles,
   Trash2,
   Upload,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type {
@@ -31,6 +34,7 @@ import type {
   GroundedPassage,
   LanguageCode,
   LearningMaterial,
+  LearningProgress,
   Submission,
   TutorMessage,
   University,
@@ -58,10 +62,18 @@ import {
 } from '../lib/agentCheckpoints';
 import { hybridRankMaterialChunks, splitMaterialIntoChunks } from '../lib/chunking';
 import {
+  loadPendingOfflineExamAttempts,
+  normalizeQuestionType,
+  removePendingOfflineExamAttempt,
+  type GradedExamReport,
+  type QueuedOfflineExamAttempt,
+} from '../lib/examRunner';
+import {
   exportStudyPackMarkdown,
   formatPackSizeKb,
   type OfflineStudyPack,
 } from '../lib/offlineStudyPacks';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { getCurrentIdToken } from '../lib/firebase';
 import {
   appendConversationMessage,
@@ -72,6 +84,7 @@ import {
   upsertLearningProgress,
 } from '../lib/firestoreService';
 import { getCopy } from '../lib/i18n';
+import { TimedExamRunner } from './TimedExamRunner';
 
 interface CourseWorkspaceModalProps {
   course: Course;
@@ -125,6 +138,7 @@ interface CourseWorkspaceModalProps {
   onDeleteExamination?: (examId: string) => Promise<void>;
   onSaveOfflinePack?: (course: Course) => void;
   onRemoveOfflinePack?: (courseId: string) => void;
+  onProgressUpdated?: (record: LearningProgress) => void;
   onEnroll: (course: Course) => void;
   onClose: () => void;
 }
@@ -159,10 +173,12 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   onDeleteExamination,
   onSaveOfflinePack,
   onRemoveOfflinePack,
+  onProgressUpdated,
   onEnroll,
   onClose,
 }) => {
   const canUseAiEndpoints = isAuthenticated && (isEnrolled || canManageMaterials);
+  const isOnline = useOnlineStatus();
   const t = getCopy(language);
   const [activeTab, setActiveTab] = useState<'tutor' | 'materials' | 'exam' | 'assignments'>(initialTab);
   const [agentMode, setAgentMode] = useState<'auto' | 'tutor' | 'document' | 'research' | 'teacher_assistant'>('auto');
@@ -193,14 +209,21 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     },
   ]);
 
-  // Exam generator & approval queue state
+  // Exam generator & timed runner state
   const [examTopic, setExamTopic] = useState(course.title);
   const [examDifficulty, setExamDifficulty] = useState<'introductory' | 'intermediate' | 'advanced'>('intermediate');
+  const [includeShortAnswer, setIncludeShortAnswer] = useState(false);
   const [examLoading, setExamLoading] = useState(false);
   const [examError, setExamError] = useState<string | null>(null);
   const [examTitle, setExamTitle] = useState('');
   const [questions, setQuestions] = useState<ExamQuestion[]>([]);
   const [activeExamId, setActiveExamId] = useState<string | null>(null);
+  const [timedExamActive, setTimedExamActive] = useState(false);
+  const [timedDurationMinutes, setTimedDurationMinutes] = useState<number>(0);
+  const [pendingOfflineAttempts, setPendingOfflineAttempts] = useState<QueuedOfflineExamAttempt[]>(() =>
+    loadPendingOfflineExamAttempts(checkpointOwnerUid).filter((a) => a.courseId === course.id),
+  );
+  const [syncingOfflineAttempts, setSyncingOfflineAttempts] = useState(false);
   const [editingActiveExam, setEditingActiveExam] = useState(false);
   const [editDraftTitle, setEditDraftTitle] = useState('');
   const [editDraftQuestions, setEditDraftQuestions] = useState<ExamQuestion[]>([]);
@@ -220,6 +243,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
 
   // Material upload & semantic search state
   const [showUploadForm, setShowUploadForm] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [semanticQuery, setSemanticQuery] = useState('');
   const [semanticSearching, setSemanticSearching] = useState(false);
   const [semanticResults, setSemanticResults] = useState<GroundedPassage[] | null>(null);
@@ -491,11 +515,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     });
   }
 
-  async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
+  async function processUploadedFile(file: File) {
     setExtractError(null);
     setExtractStatus(null);
     setMatErrors({});
@@ -507,12 +527,18 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
       lower.endsWith('.txt') ||
       lower.endsWith('.md');
     const isPdf = file.type === 'application/pdf' || lower.endsWith('.pdf');
+    const isDocx =
+      file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      lower.endsWith('.docx');
+    const isPptx =
+      file.type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+      lower.endsWith('.pptx');
 
-    if (!isText && !isPdf) {
+    if (!isText && !isPdf && !isDocx && !isPptx) {
       setExtractError(
         language === 'am'
-          ? 'የተፈቀዱ የፋይል ዓይነቶች PDF፣ TXT ወይም MD ብቻ ናቸው።'
-          : 'Unsupported file format. Please choose a PDF, TXT, or MD file.',
+          ? 'የተፈቀዱ የፋይል ዓይነቶች PDF፣ DOCX፣ PPTX፣ TXT ወይም MD ብቻ ናቸው።'
+          : 'Unsupported file format. Please choose a PDF, DOCX, PPTX, TXT, or MD file.',
       );
       return;
     }
@@ -521,12 +547,16 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
       setExtractError(
         language === 'am'
           ? 'የፋይሉ መጠን ከ6 MB መብለጥ የለበትም።'
-          : 'File is larger than 6 MB. Please upload a smaller lecture PDF or paste the key notes.',
+          : 'File is larger than 6 MB. Please upload a smaller document or paste the key notes.',
       );
       return;
     }
 
-    const derivedTitle = file.name.replace(/\.(pdf|txt|md)$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 180);
+    const derivedTitle = file.name
+      .replace(/\.(pdf|docx|pptx|txt|md)$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .trim()
+      .slice(0, 180);
 
     if (isText) {
       try {
@@ -554,8 +584,8 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     if (!isAuthenticated) {
       setExtractError(
         language === 'am'
-          ? 'PDF ፋይሎችን በAI ለማውጣት በመጀመሪያ በGoogle ይግቡ።'
-          : 'Please sign in with Google to extract structured text from PDF files.',
+          ? 'PDF፣ DOCX ወይም PPTX ሰነዶችን ለማውጣት በመጀመሪያ በGoogle ይግቡ።'
+          : 'Please sign in with Google to extract page & slide-indexed text from PDF, DOCX, or PPTX files.',
       );
       return;
     }
@@ -567,6 +597,12 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
         throw new Error('Authentication session expired. Please sign in again.');
       }
       const base64Data = await readFileAsBase64(file);
+      const resolvedMime = isPdf
+        ? 'application/pdf'
+        : isDocx
+          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          : 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
       const res = await fetch('/api/materials/extract', {
         method: 'POST',
         headers: {
@@ -577,32 +613,67 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
           courseId: course.id,
           universityId: course.universityId,
           fileName: file.name,
-          mimeType: 'application/pdf',
+          mimeType: resolvedMime,
           base64Data,
           language,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Unable to extract text from PDF.');
+        throw new Error(data.error || 'Unable to extract text from document.');
       }
-      setMatTitle(data.title || derivedTitle || 'Course PDF Material');
+      const cleanPages = Math.max(1, Math.min(500, Math.round(Number(data.pageCount) || 1)));
+      const cleanText = String(data.contentText || '').slice(0, MATERIAL_MAX_CONTENT_LENGTH);
+      const previewChunks = splitMaterialIntoChunks({
+        id: 'preview',
+        courseId: course.id,
+        universityId: course.universityId,
+        contentText: cleanText,
+        pageCount: cleanPages,
+        authorUid: checkpointOwnerUid,
+      }).length;
+
+      setMatTitle(data.title || derivedTitle || 'Course Material');
       if (data.titleAm) setMatTitleAm(data.titleAm);
-      setMatPageCount(Math.max(1, Math.min(500, Math.round(Number(data.pageCount) || 1))));
-      setMatContent(String(data.contentText || '').slice(0, MATERIAL_MAX_CONTENT_LENGTH));
+      setMatPageCount(cleanPages);
+      setMatContent(cleanText);
+      const unitLabel = isPptx
+        ? language === 'am'
+          ? 'ስላይዶች'
+          : 'slides'
+        : language === 'am'
+          ? 'ገጾች'
+          : 'pages';
       setExtractStatus(
         language === 'am'
-          ? `ከ"${file.name}" የትምህርት ይዘት በተሳካ ሁኔታ ወጥቷል።`
-          : `Extracted structured study notes from "${file.name}". Review and save to course.`,
+          ? `ከ"${file.name}" (${cleanPages} ${unitLabel} · ${previewChunks} የፍለጋ ክፍሎች) በተሳካ ሁኔታ ወጥቷል።`
+          : `Extracted ${cleanPages} ${unitLabel} (${previewChunks} vector-ready chunks) from "${file.name}". Review and save to course.`,
       );
     } catch (err: unknown) {
       setExtractError(
         err instanceof Error
           ? err.message
-          : 'Could not extract PDF automatically. You can paste key notes below.',
+          : 'Could not extract document automatically. You can paste key notes below.',
       );
     } finally {
       setIsExtracting(false);
+    }
+  }
+
+  async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processUploadedFile(file);
+  }
+
+  async function handleFileDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    if (isExtracting) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      await processUploadedFile(file);
     }
   }
 
@@ -838,6 +909,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
           difficulty: examDifficulty,
           language: language === 'am' ? 'am' : 'en',
           count: 4,
+          includeShortAnswer,
         }),
       });
       const data = await res.json();
@@ -846,6 +918,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
       }
       const nextQuestions = Array.isArray(data.questions) ? (data.questions as ExamQuestion[]) : [];
       setActiveExamId(null);
+      setTimedExamActive(false);
       setEditingActiveExam(false);
       setExamTitle(data.examTitle || `${course.code} Practice Assessment`);
       setQuestions(nextQuestions);
@@ -973,6 +1046,16 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
 
   async function handleSaveModalExamEdits() {
     const cleaned = editDraftQuestions.map((q) => {
+      const isShort = normalizeQuestionType(q.type, q.options) === 'short_answer';
+      if (isShort) {
+        return {
+          ...q,
+          prompt: q.prompt.trim(),
+          options: [],
+          correctAnswer: q.correctAnswer.trim(),
+          explanation: q.explanation.trim(),
+        };
+      }
       const cleanOpts = q.options.map((o) => o.trim()).filter(Boolean);
       const safeAns = cleanOpts.includes(q.correctAnswer.trim())
         ? q.correctAnswer.trim()
@@ -1077,22 +1160,118 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     }
   }
 
-  async function handleCheckExamAnswers() {
-    setShowExamResults(true);
-    if (!isAuthenticated || !currentUserUid || !isEnrolled || questions.length === 0) return;
-
-    const correctCount = questions.filter((q) => selectedAnswers[q.id] === q.correctAnswer).length;
-    const scorePct = Math.round((correctCount / questions.length) * 100);
+  async function recordAttemptMastery(percentage: number) {
+    if (!isAuthenticated || !currentUserUid || !isEnrolled) return;
     try {
       const existing = await getStudentLearningProgress(currentUserUid, course.id);
+      const nextMastery = existing ? Math.round((existing.masteryScore + percentage) / 2) : percentage;
+      const nextCompleted = existing?.completedModules ?? courseMaterials.length;
+      const nextExamsTaken = (existing?.examsTaken ?? 0) + 1;
       await upsertLearningProgress(currentUserUid, course.id, course.universityId, {
-        masteryScore: existing ? Math.round((existing.masteryScore + scorePct) / 2) : scorePct,
-        completedModules: existing?.completedModules ?? courseMaterials.length,
-        examsTaken: (existing?.examsTaken ?? 0) + 1,
+        masteryScore: nextMastery,
+        completedModules: nextCompleted,
+        examsTaken: nextExamsTaken,
+      });
+      onProgressUpdated?.({
+        id: `${currentUserUid}_${course.id}`,
+        studentUid: currentUserUid,
+        courseId: course.id,
+        universityId: course.universityId,
+        masteryScore: nextMastery,
+        completedModules: nextCompleted,
+        examsTaken: nextExamsTaken,
       });
     } catch {
       // Non-blocking progress sync
     }
+  }
+
+  async function syncPendingOfflineAttempts() {
+    if (!isOnline || !isAuthenticated || !currentUserUid || syncingOfflineAttempts) return;
+    const mine = loadPendingOfflineExamAttempts(checkpointOwnerUid).filter(
+      (a) => a.courseId === course.id,
+    );
+    if (mine.length === 0) return;
+
+    setSyncingOfflineAttempts(true);
+    try {
+      const idToken = await getCurrentIdToken();
+      let syncedCount = 0;
+      for (const item of mine) {
+        let finalPct = item.report.percentage;
+        if (item.needsAiReview && idToken) {
+          try {
+            const res = await fetch('/api/ai/grade-exam', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                courseId: item.courseId,
+                examId: item.examId,
+                examTitle: item.examTitle,
+                language: language === 'am' ? 'am' : 'en',
+                elapsedSeconds: item.report.elapsedSeconds,
+                questions: item.questions,
+                answers: item.answers,
+              }),
+            });
+            if (res.ok) {
+              const serverReport = (await res.json()) as GradedExamReport;
+              finalPct = serverReport.percentage;
+            }
+          } catch {
+            // Keep local percentage if AI grading retry fails
+          }
+        }
+        await recordAttemptMastery(finalPct);
+        removePendingOfflineExamAttempt(item.attemptId);
+        syncedCount++;
+      }
+      setPendingOfflineAttempts(
+        loadPendingOfflineExamAttempts(checkpointOwnerUid).filter((a) => a.courseId === course.id),
+      );
+      if (syncedCount > 0) {
+        setExamPersistMessage(
+          language === 'am'
+            ? `${syncedCount} ከመስመር ውጭ የተሠሩ ፈተናዎች በተሳካ ሁኔታ ተመሳስለዋል።`
+            : `Synced ${syncedCount} offline exam attempt${syncedCount > 1 ? 's' : ''} to your course mastery profile.`,
+        );
+      }
+    } finally {
+      setSyncingOfflineAttempts(false);
+    }
+  }
+
+  useEffect(() => {
+    setPendingOfflineAttempts(
+      loadPendingOfflineExamAttempts(checkpointOwnerUid).filter((a) => a.courseId === course.id),
+    );
+  }, [checkpointOwnerUid, course.id]);
+
+  useEffect(() => {
+    if (isOnline && isAuthenticated && currentUserUid && pendingOfflineAttempts.length > 0) {
+      void syncPendingOfflineAttempts();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline, isAuthenticated, currentUserUid]);
+
+  async function handleTimedExamGraded(report: GradedExamReport, syncedToCloud: boolean) {
+    setPendingOfflineAttempts(
+      loadPendingOfflineExamAttempts(checkpointOwnerUid).filter((a) => a.courseId === course.id),
+    );
+    if (syncedToCloud) {
+      await recordAttemptMastery(report.percentage);
+    }
+  }
+
+  async function handleCheckExamAnswers() {
+    setShowExamResults(true);
+    if (questions.length === 0) return;
+    const correctCount = questions.filter((q) => selectedAnswers[q.id] === q.correctAnswer).length;
+    const scorePct = Math.round((correctCount / questions.length) * 100);
+    await recordAttemptMastery(scorePct);
   }
 
   const examScore = useMemo(() => {
@@ -1109,8 +1288,8 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     >
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">
-          <div>
+        <div className="relative px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
+          <div className="pr-10 sm:pr-0 min-w-0">
             <div className="text-xs text-slate-500 dark:text-slate-400">
               <span className="font-mono-tabular font-semibold text-[#0F2D52] dark:text-slate-200">
                 {course.code}
@@ -1120,7 +1299,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
             </div>
             <h2
               id="course-modal-title"
-              className="font-display text-xl font-bold text-slate-900 dark:text-white mt-0.5"
+              className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white mt-0.5 leading-snug"
             >
               {language === 'am' && course.titleAm ? course.titleAm : course.title}
             </h2>
@@ -1158,7 +1337,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close course workspace"
-              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="absolute top-3.5 right-3.5 sm:static p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1166,12 +1345,12 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
         </div>
 
         {/* Sub-navigation Tabs */}
-        <div className="px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg">
+        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg">
             <button
               type="button"
               onClick={() => setActiveTab('tutor')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'tutor'
                   ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
@@ -1182,7 +1361,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('materials')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'materials'
                   ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
@@ -1193,7 +1372,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('exam')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'exam'
                   ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
@@ -1204,7 +1383,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('assignments')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'assignments'
                   ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
@@ -1620,8 +1799,8 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#0F2D52] dark:text-slate-200">
                       {language === 'am'
-                        ? 'PDF፣ TXT ወይም የትምህርት ማስታወሻ ይጫኑ'
-                        : 'Upload PDF, TXT, or Markdown Lecture Handout'}
+                        ? 'PDF፣ DOCX፣ PPTX፣ TXT ወይም የትምህርት ማስታወሻ ይጫኑ'
+                        : 'Upload PDF, DOCX, PPTX, TXT, or Markdown Lecture Handout'}
                     </span>
                     <button
                       type="button"
@@ -1632,18 +1811,30 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                     </button>
                   </div>
 
-                  {/* File Picker */}
-                  <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
+                  {/* File Dropzone & Picker */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDraggingFile(true);
+                    }}
+                    onDragLeave={() => setIsDraggingFile(false)}
+                    onDrop={handleFileDrop}
+                    className={`p-4 rounded-xl border border-dashed transition-colors flex flex-wrap items-center justify-between gap-3 ${
+                      isDraggingFile
+                        ? 'border-[#0D9488] bg-[#0D9488]/5 dark:bg-[#0D9488]/10'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
+                    }`}
+                  >
                     <div className="text-xs text-slate-600 dark:text-slate-300">
                       <div className="font-medium text-slate-900 dark:text-white">
                         {language === 'am'
-                          ? 'ፋይል ይምረጡ (.pdf, .txt, .md — እስከ 6 MB)'
-                          : 'Choose a lecture file (.pdf, .txt, .md — up to 6 MB)'}
+                          ? 'ፋይል ይምረጡ ወይም ይጎትቱ (.pdf, .docx, .pptx, .txt, .md — እስከ 6 MB)'
+                          : 'Drag & drop or choose a lecture file (.pdf, .docx, .pptx, .txt, .md — up to 6 MB)'}
                       </div>
                       <div className="text-slate-500 dark:text-slate-400 mt-0.5">
                         {language === 'am'
-                          ? 'PDF ሲጫን AI ዋና ዋና ነጥቦችን አውጥቶ ይሞላልዎታል ወይም ከታች በቀጥታ መጻፍ ይችላሉ።'
-                          : 'PDF files are parsed automatically into structured study text, or you can paste notes below.'}
+                          ? 'PDF፣ Word (DOCX) እና ስላይድ (PPTX) ሰነዶች በገጽ እና በስላይድ ቁጥር ተከፋፍለው ለAI አስጠኚ ይዘጋጃሉ።'
+                          : 'PDF, DOCX, and PPTX files are parsed with page/slide markers for exact RAG citations.'}
                       </div>
                     </div>
                     <label
@@ -1667,7 +1858,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                       <input
                         id="material-file-input"
                         type="file"
-                        accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+                        accept=".pdf,.docx,.pptx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown"
                         onChange={handleFileSelected}
                         disabled={isExtracting}
                         className="sr-only"
@@ -1837,7 +2028,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
 
           {activeTab === 'exam' && (
             <div className="space-y-6">
-              {!canUseAiEndpoints && (
+              {!timedExamActive && !canUseAiEndpoints && (
                 <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
                     <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -1871,45 +2062,85 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl">
-                <div className="sm:col-span-6">
-                  <label htmlFor="exam-topic-input" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Topic Focus
-                  </label>
+              {!timedExamActive && (
+              <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-6">
+                    <label htmlFor="exam-topic-input" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Topic Focus
+                    </label>
+                    <input
+                      id="exam-topic-input"
+                      type="text"
+                      value={examTopic}
+                      onChange={(e) => setExamTopic(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label htmlFor="exam-diff-select" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                      Difficulty
+                    </label>
+                    <select
+                      id="exam-diff-select"
+                      value={examDifficulty}
+                      onChange={(e) => setExamDifficulty(e.target.value as typeof examDifficulty)}
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    >
+                      <option value="introductory">Introductory</option>
+                      <option value="intermediate">Intermediate</option>
+                      <option value="advanced">Advanced</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-3 flex items-end">
+                    <button
+                      type="button"
+                      onClick={handleGenerateExam}
+                      disabled={examLoading || !canUseAiEndpoints}
+                      className="w-full px-4 py-2 text-sm font-medium bg-[#0F2D52] hover:bg-[#163d6e] disabled:opacity-50 text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {examLoading ? 'Generating...' : t.generateExam}
+                    </button>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
                   <input
-                    id="exam-topic-input"
-                    type="text"
-                    value={examTopic}
-                    onChange={(e) => setExamTopic(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    type="checkbox"
+                    checked={includeShortAnswer}
+                    onChange={(e) => setIncludeShortAnswer(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0D9488] focus:ring-[#0D9488]"
                   />
-                </div>
-                <div className="sm:col-span-3">
-                  <label htmlFor="exam-diff-select" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Difficulty
-                  </label>
-                  <select
-                    id="exam-diff-select"
-                    value={examDifficulty}
-                    onChange={(e) => setExamDifficulty(e.target.value as typeof examDifficulty)}
-                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
-                  >
-                    <option value="introductory">Introductory</option>
-                    <option value="intermediate">Intermediate</option>
-                    <option value="advanced">Advanced</option>
-                  </select>
-                </div>
-                <div className="sm:col-span-3 flex items-end">
-                  <button
-                    type="button"
-                    onClick={handleGenerateExam}
-                    disabled={examLoading || !canUseAiEndpoints}
-                    className="w-full px-4 py-2 text-sm font-medium bg-[#0F2D52] hover:bg-[#163d6e] disabled:opacity-50 text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    {examLoading ? 'Generating...' : t.generateExam}
-                  </button>
-                </div>
+                  <span>{t.includeShortAnswerLabel}</span>
+                </label>
               </div>
+              )}
+
+              {pendingOfflineAttempts.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                    <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {language === 'am'
+                        ? `${pendingOfflineAttempts.length} ከመስመር ውጭ የተሠራ ፈተና ለማመሳሰል በመጠባበቅ ላይ ነው።`
+                        : `${pendingOfflineAttempts.length} offline exam attempt${pendingOfflineAttempts.length > 1 ? 's' : ''} queued for cloud mastery sync.`}
+                    </span>
+                  </div>
+                  {isOnline && isAuthenticated && (
+                    <button
+                      type="button"
+                      disabled={syncingOfflineAttempts}
+                      onClick={() => void syncPendingOfflineAttempts()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${syncingOfflineAttempts ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{t.syncPendingExamsAction}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {examError && (
                 <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3">
@@ -1931,7 +2162,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                 </div>
               )}
 
-              {visibleCourseExams.length > 0 && (
+              {!timedExamActive && visibleCourseExams.length > 0 && (
                 <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2.5">
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
                     <span className="inline-flex items-center gap-1.5">
@@ -2011,6 +2242,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                                 setSelectedAnswers({});
                                 setShowExamResults(false);
                                 setEditingActiveExam(false);
+                                setTimedExamActive(false);
                                 setExamGrounding(null);
                               }}
                               className={`px-2.5 py-1 font-medium rounded-md cursor-pointer ${
@@ -2040,7 +2272,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                 </div>
               )}
 
-              {examGrounding && examGrounding.passages.length > 0 && (
+              {!timedExamActive && examGrounding && examGrounding.passages.length > 0 && (
                 <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-slate-800 dark:text-slate-200">
@@ -2077,17 +2309,43 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="font-display text-lg font-semibold">{examTitle}</h3>
-                      {activeSavedExam && (
-                        <div className="text-xs text-slate-500 font-mono-tabular">
-                          {activeSavedExam.difficulty} · {activeSavedExam.status.toUpperCase()}
-                        </div>
+                  {!timedExamActive && (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="font-display text-lg font-semibold">{examTitle}</h3>
+                        {activeSavedExam && (
+                          <div className="text-xs text-slate-500 font-mono-tabular">
+                            {activeSavedExam.difficulty} · {activeSavedExam.status.toUpperCase()}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                      {!editingActiveExam && !timedExamActive && (
+                        <>
+                          <select
+                            aria-label="Timed exam duration"
+                            value={timedDurationMinutes}
+                            onChange={(e) => setTimedDurationMinutes(Number(e.target.value))}
+                            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-mono-tabular"
+                          >
+                            <option value={0}>
+                              {language === 'am' ? 'ራስ-ሰር ሰዓት' : 'Auto Timer'}
+                            </option>
+                            <option value={5}>5 min</option>
+                            <option value={15}>15 min</option>
+                            <option value={30}>30 min</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => setTimedExamActive(true)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{t.startTimedExam}</span>
+                          </button>
+                        </>
                       )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {canManageMaterials && (
+                      {canManageMaterials && !timedExamActive && (
                         <>
                           <button
                             type="button"
@@ -2135,15 +2393,31 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                           )}
                         </>
                       )}
-                      {showExamResults && (
+                      {showExamResults && !timedExamActive && (
                         <span className="text-sm font-semibold text-[#0D9488] tabular-nums">
                           Score: {examScore} / {questions.length}
                         </span>
                       )}
                     </div>
-                  </div>
+                    </div>
+                  )}
 
-                  {editingActiveExam && canManageMaterials ? (
+                  {timedExamActive ? (
+                    <TimedExamRunner
+                      courseId={course.id}
+                      universityId={course.universityId}
+                      examId={activeExamId || `practice_${course.id}_${questions.length}`}
+                      examTitle={examTitle || `${course.code} Practice Assessment`}
+                      questions={questions}
+                      durationMinutes={timedDurationMinutes > 0 ? timedDurationMinutes : undefined}
+                      uid={checkpointOwnerUid}
+                      language={language}
+                      canUseAiEndpoints={canUseAiEndpoints}
+                      isOnline={isOnline}
+                      onExit={() => setTimedExamActive(false)}
+                      onExamGraded={handleTimedExamGraded}
+                    />
+                  ) : editingActiveExam && canManageMaterials ? (
                     <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-4">
                       <div>
                         <label htmlFor="modal-edit-exam-title" className="block text-xs font-medium mb-1">
@@ -2158,13 +2432,15 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                         />
                       </div>
 
-                      {editDraftQuestions.map((q, qIdx) => (
+                      {editDraftQuestions.map((q, qIdx) => {
+                        const isShortEdit = normalizeQuestionType(q.type, q.options) === 'short_answer';
+                        return (
                         <div
                           key={q.id}
                           className="p-4 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5"
                         >
                           <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                            Question {qIdx + 1}
+                            Question {qIdx + 1} {isShortEdit ? '· Short Answer' : ''}
                           </div>
                           <input
                             type="text"
@@ -2179,53 +2455,72 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                             }
                             className="w-full px-3 py-1.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
                           />
+                          {!isShortEdit && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {q.options.map((opt, optIdx) => (
+                                <input
+                                  key={optIdx}
+                                  type="text"
+                                  aria-label={`Question ${qIdx + 1} option ${optIdx + 1}`}
+                                  value={opt}
+                                  onChange={(e) =>
+                                    setEditDraftQuestions((prev) =>
+                                      prev.map((item, idx) => {
+                                        if (idx !== qIdx) return item;
+                                        const prevOpt = item.options[optIdx];
+                                        const nextOpts = item.options.map((o, i) =>
+                                          i === optIdx ? e.target.value : o,
+                                        );
+                                        const nextCorrect =
+                                          item.correctAnswer === prevOpt ? e.target.value : item.correctAnswer;
+                                        return { ...item, options: nextOpts, correctAnswer: nextCorrect };
+                                      }),
+                                    )
+                                  }
+                                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                                />
+                              ))}
+                            </div>
+                          )}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {q.options.map((opt, optIdx) => (
+                            {isShortEdit ? (
                               <input
-                                key={optIdx}
                                 type="text"
-                                aria-label={`Question ${qIdx + 1} option ${optIdx + 1}`}
-                                value={opt}
+                                aria-label={`Question ${qIdx + 1} model rubric answer`}
+                                value={q.correctAnswer}
                                 onChange={(e) =>
                                   setEditDraftQuestions((prev) =>
-                                    prev.map((item, idx) => {
-                                      if (idx !== qIdx) return item;
-                                      const prevOpt = item.options[optIdx];
-                                      const nextOpts = item.options.map((o, i) =>
-                                        i === optIdx ? e.target.value : o,
-                                      );
-                                      const nextCorrect =
-                                        item.correctAnswer === prevOpt ? e.target.value : item.correctAnswer;
-                                      return { ...item, options: nextOpts, correctAnswer: nextCorrect };
-                                    }),
+                                    prev.map((item, idx) =>
+                                      idx === qIdx ? { ...item, correctAnswer: e.target.value } : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="Model rubric answer..."
+                                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                              />
+                            ) : (
+                              <select
+                                aria-label={`Question ${qIdx + 1} correct answer`}
+                                value={q.correctAnswer}
+                                onChange={(e) =>
+                                  setEditDraftQuestions((prev) =>
+                                    prev.map((item, idx) =>
+                                      idx === qIdx ? { ...item, correctAnswer: e.target.value } : item,
+                                    ),
                                   )
                                 }
                                 className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
-                              />
-                            ))}
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <select
-                              aria-label={`Question ${qIdx + 1} correct answer`}
-                              value={q.correctAnswer}
-                              onChange={(e) =>
-                                setEditDraftQuestions((prev) =>
-                                  prev.map((item, idx) =>
-                                    idx === qIdx ? { ...item, correctAnswer: e.target.value } : item,
-                                  ),
-                                )
-                              }
-                              className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
-                            >
-                              {q.options
-                                .map((o) => o.trim())
-                                .filter(Boolean)
-                                .map((optVal, i) => (
-                                  <option key={i} value={optVal}>
-                                    {optVal}
-                                  </option>
-                                ))}
-                            </select>
+                              >
+                                {q.options
+                                  .map((o) => o.trim())
+                                  .filter(Boolean)
+                                  .map((optVal, i) => (
+                                    <option key={i} value={optVal}>
+                                      {optVal}
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
                             <input
                               type="text"
                               aria-label={`Question ${qIdx + 1} explanation`}
@@ -2241,7 +2536,8 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                             />
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
 
                       {editDraftError && <p className="text-xs text-red-600">{editDraftError}</p>}
 
@@ -2264,7 +2560,9 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                     </div>
                   ) : (
                     <>
-                      {questions.map((q, idx) => (
+                      {questions.map((q, idx) => {
+                        const qType = normalizeQuestionType(q.type, q.options);
+                        return (
                         <div
                           key={q.id}
                           className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950"
@@ -2273,6 +2571,28 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                             <span className="font-mono-tabular text-slate-500 mr-2">{idx + 1}.</span>
                             {q.prompt}
                           </p>
+                          {qType === 'short_answer' ? (
+                            <div className="space-y-2">
+                              <textarea
+                                rows={2}
+                                value={selectedAnswers[q.id] ?? ''}
+                                onChange={(e) =>
+                                  setSelectedAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                                }
+                                placeholder={
+                                  language === 'am'
+                                    ? 'አጭር መልስዎን እዚህ ይጻፉ (ወይም በሰዓት የሚለካ ፈተና ይጠቀሙ)...'
+                                    : 'Write short response here (or click Start Timed Exam for AI rubric grading)...'
+                                }
+                                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                              />
+                              {showExamResults && (
+                                <div className="text-xs text-emerald-700 dark:text-emerald-300">
+                                  Model Rubric: {q.correctAnswer}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
                           <div className="space-y-2">
                             {q.options.map((opt) => {
                               const selected = selectedAnswers[q.id] === opt;
@@ -2301,6 +2621,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                               );
                             })}
                           </div>
+                          )}
                           {showExamResults && (
                             <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
                               <CheckCircle2 className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" />
@@ -2308,7 +2629,8 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                             </div>
                           )}
                         </div>
-                      ))}
+                        );
+                      })}
                       <div className="flex justify-end">
                         <button
                           type="button"

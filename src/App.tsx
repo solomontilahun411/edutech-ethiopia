@@ -950,6 +950,12 @@ export default function App() {
             onDeleteExamination={handleDeleteExamination}
             onSaveOfflinePack={handleSaveOfflinePack}
             onRemoveOfflinePack={handleRemoveOfflinePack}
+            onProgressUpdated={(updated) => {
+              setLearningProgress((prev) => {
+                const rest = prev.filter((p) => p.id !== updated.id);
+                return [updated, ...rest];
+              });
+            }}
             onEnroll={handleEnrollCourse}
             onClose={() => {
               setSelectedCourse(null);
