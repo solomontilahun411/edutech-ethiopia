@@ -1,0 +1,1285 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  Building2,
+  ClipboardList,
+  Database,
+  Layers,
+  LayoutDashboard,
+  LogOut,
+  Plus,
+  Search,
+  Settings,
+  Shield,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import type {
+  AuditLogEntry,
+  Course,
+  Department,
+  Enrollment,
+  LanguageCode,
+  University,
+  UserProfile,
+  UserRole,
+} from '../types/academic';
+import {
+  canManageCourses,
+  canManageInstitutions,
+  canManageRoles,
+  canViewAuditLogs,
+  filterCourses,
+  normalizeUniversityCode,
+  validateCourseInput,
+  validateDepartmentInput,
+  validateUniversityInput,
+} from '../lib/academicRules';
+import { getCopy, LANGUAGES } from '../lib/i18n';
+
+export type WorkspaceTab =
+  | 'overview'
+  | 'universities'
+  | 'departments'
+  | 'courses'
+  | 'users'
+  | 'audit'
+  | 'settings';
+
+interface WorkspacePortalProps {
+  language: LanguageCode;
+  darkMode: boolean;
+  isSignedIn: boolean;
+  activeUser: UserProfile;
+  universities: University[];
+  departments: Department[];
+  courses: Course[];
+  enrollments: Enrollment[];
+  usersList: UserProfile[];
+  auditLogs: AuditLogEntry[];
+  previewRole: UserRole;
+  onChangePreviewRole: (role: UserRole) => void;
+  onChangeLanguage: (lang: LanguageCode) => void;
+  onToggleDarkMode: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
+  onSaveProfile: (updates: {
+    displayName: string;
+    universityId?: string;
+    departmentId?: string;
+    preferredLanguage: LanguageCode;
+    requestedRole?: 'student' | 'teacher' | 'admin';
+  }) => Promise<void>;
+  onCreateUniversity: (payload: Omit<University, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onCreateDepartment: (payload: Omit<Department, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onDeleteDepartment: (departmentId: string) => Promise<void>;
+  onCreateCourse: (payload: Omit<Course, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onEnrollCourse: (course: Course) => Promise<void>;
+  onUpdateUserRole: (uid: string, role: UserRole, status: 'active' | 'pending' | 'suspended') => Promise<void>;
+  onOpenCourse: (course: Course) => void;
+  onSeedCatalog: () => Promise<void>;
+}
+
+export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
+  language,
+  darkMode,
+  isSignedIn,
+  activeUser,
+  universities,
+  departments,
+  courses,
+  enrollments,
+  usersList,
+  auditLogs,
+  previewRole,
+  onChangePreviewRole,
+  onChangeLanguage,
+  onToggleDarkMode,
+  onSignIn,
+  onSignOut,
+  onSaveProfile,
+  onCreateUniversity,
+  onCreateDepartment,
+  onDeleteDepartment,
+  onCreateCourse,
+  onEnrollCourse,
+  onUpdateUserRole,
+  onOpenCourse,
+  onSeedCatalog,
+}) => {
+  const t = getCopy(language);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [courseSearch, setCourseSearch] = useState('');
+  const [univFilter, setUnivFilter] = useState('all');
+  const [busyAction, setBusyAction] = useState(false);
+
+  // University Form State
+  const [uName, setUName] = useState('');
+  const [uNameAm, setUNameAm] = useState('');
+  const [uCode, setUCode] = useState('');
+  const [uRegion, setURegion] = useState('');
+  const [uCity, setUCity] = useState('');
+  const [uWebsite, setUWebsite] = useState('');
+  const [uErrors, setUErrors] = useState<Record<string, string>>({});
+
+  // Department Form State
+  const [dUnivId, setDUnivId] = useState(universities[0]?.id || '');
+  const [dName, setDName] = useState('');
+  const [dNameAm, setDNameAm] = useState('');
+  const [dCode, setDCode] = useState('');
+  const [dHead, setDHead] = useState('');
+  const [dErrors, setDErrors] = useState<Record<string, string>>({});
+
+  // Course Form State
+  const [cUnivId, setCUnivId] = useState(universities[0]?.id || '');
+  const [cDeptId, setCDeptId] = useState(departments[0]?.id || '');
+  const [cCode, setCCode] = useState('');
+  const [cTitle, setCTitle] = useState('');
+  const [cTitleAm, setCTitleAm] = useState('');
+  const [cDesc, setCDesc] = useState('');
+  const [cCredits, setCCredits] = useState(3);
+  const [cSemester, setCSemester] = useState('Year II · Sem I');
+  const [cErrors, setCErrors] = useState<Record<string, string>>({});
+
+  // Profile Form State
+  const [pName, setPName] = useState(activeUser.displayName || '');
+  const [pUnivId, setPUnivId] = useState(activeUser.universityId || universities[0]?.id || '');
+  const [pDeptId, setPDeptId] = useState(activeUser.departmentId || '');
+  const [pRequestedRole, setPRequestedRole] = useState<'student' | 'teacher' | 'admin'>(
+    activeUser.requestedRole || 'student',
+  );
+
+  useEffect(() => {
+    setPName(activeUser.displayName || '');
+    setPUnivId(activeUser.universityId || universities[0]?.id || '');
+    setPDeptId(activeUser.departmentId || '');
+    setPRequestedRole(activeUser.requestedRole || 'student');
+  }, [
+    activeUser.uid,
+    activeUser.displayName,
+    activeUser.universityId,
+    activeUser.departmentId,
+    activeUser.requestedRole,
+    universities,
+  ]);
+
+  useEffect(() => {
+    if (!dUnivId && universities[0]?.id) {
+      setDUnivId(universities[0].id);
+    }
+    if (!cUnivId && universities[0]?.id) {
+      setCUnivId(universities[0].id);
+    }
+  }, [universities, dUnivId, cUnivId]);
+
+  const effectiveRole: UserRole = isSignedIn ? activeUser.role : previewRole;
+
+  const enrolledIds = useMemo(() => new Set(enrollments.map((e) => e.courseId)), [enrollments]);
+  const univMap = useMemo(() => new Map(universities.map((u) => [u.id, u])), [universities]);
+  const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
+
+  const filteredCourses = useMemo(
+    () => filterCourses({ courses, universityId: univFilter, search: courseSearch }),
+    [courses, univFilter, courseSearch],
+  );
+
+  const deptOptionsForCourseForm = useMemo(
+    () => departments.filter((d) => !cUnivId || d.universityId === cUnivId),
+    [departments, cUnivId],
+  );
+
+  const deptOptionsForProfile = useMemo(
+    () => departments.filter((d) => !pUnivId || d.universityId === pUnivId),
+    [departments, pUnivId],
+  );
+
+  async function handleUniversitySubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const check = validateUniversityInput({
+      name: uName,
+      code: uCode,
+      region: uRegion,
+      city: uCity,
+    });
+    if (!check.valid) {
+      setUErrors(check.errors);
+      return;
+    }
+    setUErrors({});
+    setBusyAction(true);
+    try {
+      await onCreateUniversity({
+        name: uName.trim(),
+        nameAm: uNameAm.trim(),
+        code: normalizeUniversityCode(uCode),
+        region: uRegion.trim(),
+        city: uCity.trim(),
+        website: uWebsite.trim(),
+        status: 'active',
+      });
+      setUName('');
+      setUNameAm('');
+      setUCode('');
+      setURegion('');
+      setUCity('');
+      setUWebsite('');
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleDepartmentSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const targetUniv = dUnivId || universities[0]?.id || '';
+    const check = validateDepartmentInput({
+      universityId: targetUniv,
+      name: dName,
+      code: dCode,
+    });
+    if (!check.valid) {
+      setDErrors(check.errors);
+      return;
+    }
+    setDErrors({});
+    setBusyAction(true);
+    try {
+      await onCreateDepartment({
+        universityId: targetUniv,
+        name: dName.trim(),
+        nameAm: dNameAm.trim(),
+        code: dCode.trim().toUpperCase(),
+        headName: dHead.trim(),
+        status: 'active',
+      });
+      setDName('');
+      setDNameAm('');
+      setDCode('');
+      setDHead('');
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleCourseSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const targetUniv = cUnivId || universities[0]?.id || '';
+    const targetDept = cDeptId || deptOptionsForCourseForm[0]?.id || '';
+    const check = validateCourseInput({
+      universityId: targetUniv,
+      departmentId: targetDept,
+      code: cCode,
+      title: cTitle,
+      credits: Number(cCredits),
+      semester: cSemester,
+    });
+    if (!check.valid) {
+      setCErrors(check.errors);
+      return;
+    }
+    setCErrors({});
+    setBusyAction(true);
+    try {
+      await onCreateCourse({
+        universityId: targetUniv,
+        departmentId: targetDept,
+        code: cCode.trim().toUpperCase(),
+        title: cTitle.trim(),
+        titleAm: cTitleAm.trim(),
+        description: cDesc.trim(),
+        descriptionAm: '',
+        credits: Number(cCredits),
+        semester: cSemester.trim(),
+        instructorUid: activeUser.uid,
+        instructorName: activeUser.displayName,
+        status: 'published',
+      });
+      setCCode('');
+      setCTitle('');
+      setCTitleAm('');
+      setCDesc('');
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleProfileSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pName.trim()) return;
+    setBusyAction(true);
+    try {
+      await onSaveProfile({
+        displayName: pName.trim(),
+        universityId: pUnivId,
+        departmentId: pDeptId,
+        preferredLanguage: language,
+        requestedRole: pRequestedRole,
+      });
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  const navItems: { id: WorkspaceTab; label: string; icon: React.ReactNode; visible: boolean }[] = [
+    { id: 'overview', label: t.portalOverview, icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
+    { id: 'universities', label: t.portalUniversities, icon: <Building2 className="w-4 h-4" />, visible: true },
+    { id: 'departments', label: t.portalDepartments, icon: <Layers className="w-4 h-4" />, visible: true },
+    { id: 'courses', label: t.portalCourses, icon: <BookOpen className="w-4 h-4" />, visible: true },
+    {
+      id: 'users',
+      label: t.portalUsers,
+      icon: <Users className="w-4 h-4" />,
+      visible: canManageRoles(effectiveRole),
+    },
+    {
+      id: 'audit',
+      label: t.portalAudit,
+      icon: <Shield className="w-4 h-4" />,
+      visible: canViewAuditLogs(effectiveRole),
+    },
+    { id: 'settings', label: t.portalSettings, icon: <Settings className="w-4 h-4" />, visible: true },
+  ];
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row">
+      {/* Sidebar Rail */}
+      <aside className="w-full lg:w-64 shrink-0 bg-white dark:bg-slate-950 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-6">
+        <div>
+          <div className="px-2 pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="text-xs font-medium text-[#0D9488] uppercase tracking-wider">
+              {effectiveRole.replace('_', ' ')}
+            </div>
+            <div className="font-display font-semibold text-sm text-slate-900 dark:text-white mt-0.5 truncate">
+              {activeUser.displayName}
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {isSignedIn ? activeUser.email : 'Interactive Preview Session'}
+            </div>
+          </div>
+
+          <nav aria-label="Workspace Sections" className="mt-4 flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
+            {navItems
+              .filter((item) => item.visible)
+              .map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === item.id
+                      ? 'bg-[#0F2D52] text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+          </nav>
+        </div>
+
+        <div className="hidden lg:flex flex-col gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+          {!isSignedIn && (
+            <div>
+              <label htmlFor="preview-role-select" className="block text-xs text-slate-500 mb-1">
+                Preview Role View
+              </label>
+              <select
+                id="preview-role-select"
+                value={previewRole}
+                onChange={(e) => onChangePreviewRole(e.target.value as UserRole)}
+                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                <option value="student">{t.roleStudent}</option>
+                <option value="teacher">{t.roleTeacher}</option>
+                <option value="admin">{t.roleAdmin}</option>
+                <option value="super_admin">{t.roleSuperAdmin}</option>
+              </select>
+            </div>
+          )}
+
+          {isSignedIn ? (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t.signOut}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="px-3 py-2 text-xs font-semibold bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer"
+            >
+              {t.heroPrimaryCta}
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <main className="flex-1 p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
+        {/* Contextual Header Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              EduTech Ethiopia / {navItems.find((n) => n.id === activeTab)?.label}
+            </div>
+            <h1 className="font-display text-2xl font-bold text-[#0F2D52] dark:text-white mt-0.5">
+              {navItems.find((n) => n.id === activeTab)?.label}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-900 rounded-lg">
+              {LANGUAGES.filter((l) => l.ready).map((lang) => (
+                <button
+                  key={lang.code}
+                  type="button"
+                  onClick={() => onChangeLanguage(lang.code)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    language === lang.code
+                      ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {lang.nativeLabel}
+                </button>
+              ))}
+            </div>
+            {!isSignedIn && (
+              <select
+                aria-label="Preview Role Switcher"
+                value={previewRole}
+                onChange={(e) => onChangePreviewRole(e.target.value as UserRole)}
+                className="lg:hidden px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                <option value="student">{t.roleStudent}</option>
+                <option value="teacher">{t.roleTeacher}</option>
+                <option value="admin">{t.roleAdmin}</option>
+                <option value="super_admin">{t.roleSuperAdmin}</option>
+              </select>
+            )}
+          </div>
+        </div>
+
+        {!isSignedIn && (
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Previewing as <strong className="text-slate-900 dark:text-white">{previewRole.replace('_', ' ')}</strong>. Sign in with Google to persist changes to your institution&apos;s Firestore database.
+            </p>
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="px-4 py-1.5 text-xs font-semibold bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {t.heroPrimaryCta}
+            </button>
+          </div>
+        )}
+
+        {/* OVERVIEW TAB */}
+        {activeTab === 'overview' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                <div className="text-xs text-slate-500">{t.portalUniversities}</div>
+                <div className="text-2xl font-bold font-mono-tabular mt-1">{universities.length}</div>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                <div className="text-xs text-slate-500">{t.portalDepartments}</div>
+                <div className="text-2xl font-bold font-mono-tabular mt-1">{departments.length}</div>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                <div className="text-xs text-slate-500">{t.portalCourses}</div>
+                <div className="text-2xl font-bold font-mono-tabular mt-1">{courses.length}</div>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                <div className="text-xs text-slate-500">My Enrollments</div>
+                <div className="text-2xl font-bold font-mono-tabular text-[#0D9488] mt-1">
+                  {enrollments.length}
+                </div>
+              </div>
+            </div>
+
+            {isSignedIn && canManageInstitutions(effectiveRole) && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-base font-semibold">Institutional Catalog Provisioning</h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                    Sync the default Ethiopian universities, departments, courses, and lecture notes into Firestore.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onSeedCatalog}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Database className="w-4 h-4" aria-hidden="true" />
+                  <span>Seed Ethiopian Institutions</span>
+                </button>
+              </div>
+            )}
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-display text-base font-semibold">Active Academic Courses</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('courses')}
+                  className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer"
+                >
+                  Browse All Courses →
+                </button>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {courses.slice(0, 5).map((course) => {
+                  const univ = univMap.get(course.universityId);
+                  return (
+                    <div key={course.id} className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs text-slate-500 font-mono-tabular">
+                          {course.code} · {univ?.code || 'ETH'} · {course.credits} Cr
+                        </div>
+                        <div className="text-sm font-semibold mt-0.5">
+                          {language === 'am' && course.titleAm ? course.titleAm : course.title}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenCourse(course)}
+                        className="px-3 py-1.5 text-xs font-medium bg-[#0F2D52] text-white rounded-lg hover:bg-[#163d6e] transition-colors cursor-pointer"
+                      >
+                        {t.openCourseAction}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* UNIVERSITIES TAB */}
+        {activeTab === 'universities' && (
+          <div className="space-y-6">
+            {canManageInstitutions(effectiveRole) && (
+              <form
+                onSubmit={handleUniversitySubmit}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+              >
+                <h2 className="font-display text-base font-semibold">{t.addUniversity}</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div>
+                    <label htmlFor="univ-name" className="block text-xs font-medium mb-1">
+                      University Name (English)
+                    </label>
+                    <input
+                      id="univ-name"
+                      type="text"
+                      value={uName}
+                      onChange={(e) => setUName(e.target.value)}
+                      placeholder="Mekelle University"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {uErrors.name && <p className="text-xs text-red-600 mt-1">{uErrors.name}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="univ-name-am" className="block text-xs font-medium mb-1">
+                      Name (Amharic)
+                    </label>
+                    <input
+                      id="univ-name-am"
+                      type="text"
+                      value={uNameAm}
+                      onChange={(e) => setUNameAm(e.target.value)}
+                      placeholder="መቀሌ ዩኒቨርሲቲ"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="univ-code" className="block text-xs font-medium mb-1">
+                      Institution Code
+                    </label>
+                    <input
+                      id="univ-code"
+                      type="text"
+                      value={uCode}
+                      onChange={(e) => setUCode(e.target.value)}
+                      placeholder="MU"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {uErrors.code && <p className="text-xs text-red-600 mt-1">{uErrors.code}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="univ-region" className="block text-xs font-medium mb-1">
+                      Region
+                    </label>
+                    <input
+                      id="univ-region"
+                      type="text"
+                      value={uRegion}
+                      onChange={(e) => setURegion(e.target.value)}
+                      placeholder="Tigray"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {uErrors.region && <p className="text-xs text-red-600 mt-1">{uErrors.region}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="univ-city" className="block text-xs font-medium mb-1">
+                      City
+                    </label>
+                    <input
+                      id="univ-city"
+                      type="text"
+                      value={uCity}
+                      onChange={(e) => setUCity(e.target.value)}
+                      placeholder="Mekelle"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {uErrors.city && <p className="text-xs text-red-600 mt-1">{uErrors.city}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="univ-web" className="block text-xs font-medium mb-1">
+                      Website (Optional)
+                    </label>
+                    <input
+                      id="univ-web"
+                      type="url"
+                      value={uWebsite}
+                      onChange={(e) => setUWebsite(e.target.value)}
+                      placeholder="https://www.mu.edu.et"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busyAction}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>{t.addUniversity}</span>
+                </button>
+              </form>
+            )}
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                  <tr>
+                    <th className="py-3 px-4">Code</th>
+                    <th className="py-3 px-4">University</th>
+                    <th className="py-3 px-4">Location</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Courses</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {universities.map((u) => (
+                    <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-950/60">
+                      <td className="py-3 px-4 font-mono-tabular font-semibold">{u.code}</td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium">{language === 'am' && u.nameAm ? u.nameAm : u.name}</div>
+                        {u.nameAm && language === 'en' && (
+                          <div className="text-xs text-slate-500">{u.nameAm}</div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 dark:text-slate-400">
+                        {u.city}, {u.region}
+                      </td>
+                      <td className="py-3 px-4 capitalize text-[#0D9488] font-medium">{u.status}</td>
+                      <td className="py-3 px-4 text-right font-mono-tabular">
+                        {courses.filter((c) => c.universityId === u.id).length}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* DEPARTMENTS TAB */}
+        {activeTab === 'departments' && (
+          <div className="space-y-6">
+            {canManageInstitutions(effectiveRole) && (
+              <form
+                onSubmit={handleDepartmentSubmit}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+              >
+                <h2 className="font-display text-base font-semibold">{t.addDepartment}</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div>
+                    <label htmlFor="dept-univ" className="block text-xs font-medium mb-1">
+                      University
+                    </label>
+                    <select
+                      id="dept-univ"
+                      value={dUnivId}
+                      onChange={(e) => setDUnivId(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    >
+                      {universities.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.code} — {u.name}
+                        </option>
+                      ))}
+                    </select>
+                    {dErrors.universityId && <p className="text-xs text-red-600 mt-1">{dErrors.universityId}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="dept-name" className="block text-xs font-medium mb-1">
+                      Department Name
+                    </label>
+                    <input
+                      id="dept-name"
+                      type="text"
+                      value={dName}
+                      onChange={(e) => setDName(e.target.value)}
+                      placeholder="Electrical Engineering"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {dErrors.name && <p className="text-xs text-red-600 mt-1">{dErrors.name}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="dept-name-am" className="block text-xs font-medium mb-1">
+                      Name (Amharic)
+                    </label>
+                    <input
+                      id="dept-name-am"
+                      type="text"
+                      value={dNameAm}
+                      onChange={(e) => setDNameAm(e.target.value)}
+                      placeholder="ኤሌክትሪካል ኢንጂነሪንግ"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="dept-code" className="block text-xs font-medium mb-1">
+                      Department Code
+                    </label>
+                    <input
+                      id="dept-code"
+                      type="text"
+                      value={dCode}
+                      onChange={(e) => setDCode(e.target.value)}
+                      placeholder="ECE"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {dErrors.code && <p className="text-xs text-red-600 mt-1">{dErrors.code}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="dept-head" className="block text-xs font-medium mb-1">
+                      Department Head
+                    </label>
+                    <input
+                      id="dept-head"
+                      type="text"
+                      value={dHead}
+                      onChange={(e) => setDHead(e.target.value)}
+                      placeholder="Dr. Hana Tesfaye"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busyAction}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>{t.addDepartment}</span>
+                </button>
+              </form>
+            )}
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                  <tr>
+                    <th className="py-3 px-4">Code</th>
+                    <th className="py-3 px-4">Department</th>
+                    <th className="py-3 px-4">University</th>
+                    <th className="py-3 px-4">Head</th>
+                    {canManageInstitutions(effectiveRole) && <th className="py-3 px-4 text-right">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {departments.map((d) => (
+                    <tr key={d.id}>
+                      <td className="py-3 px-4 font-mono-tabular font-semibold">{d.code}</td>
+                      <td className="py-3 px-4 font-medium">
+                        {language === 'am' && d.nameAm ? d.nameAm : d.name}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 dark:text-slate-400">
+                        {univMap.get(d.universityId)?.name || d.universityId}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 dark:text-slate-400">{d.headName || '—'}</td>
+                      {canManageInstitutions(effectiveRole) && (
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => onDeleteDepartment(d.id)}
+                            aria-label={`Delete department ${d.name}`}
+                            className="p-1.5 text-slate-500 hover:text-red-600 rounded-md cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* COURSES TAB */}
+        {activeTab === 'courses' && (
+          <div className="space-y-6">
+            {canManageCourses(effectiveRole) && (
+              <form
+                onSubmit={handleCourseSubmit}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+              >
+                <h2 className="font-display text-base font-semibold">{t.addCourse}</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div>
+                    <label htmlFor="course-univ" className="block text-xs font-medium mb-1">
+                      University
+                    </label>
+                    <select
+                      id="course-univ"
+                      value={cUnivId}
+                      onChange={(e) => {
+                        setCUnivId(e.target.value);
+                        const firstDept = departments.find((d) => d.universityId === e.target.value);
+                        if (firstDept) setCDeptId(firstDept.id);
+                      }}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    >
+                      {universities.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.code} — {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="course-dept" className="block text-xs font-medium mb-1">
+                      Department
+                    </label>
+                    <select
+                      id="course-dept"
+                      value={cDeptId}
+                      onChange={(e) => setCDeptId(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    >
+                      {deptOptionsForCourseForm.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                    </select>
+                    {cErrors.departmentId && <p className="text-xs text-red-600 mt-1">{cErrors.departmentId}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="course-code" className="block text-xs font-medium mb-1">
+                      Course Code
+                    </label>
+                    <input
+                      id="course-code"
+                      type="text"
+                      value={cCode}
+                      onChange={(e) => setCCode(e.target.value)}
+                      placeholder="COSC 4011"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {cErrors.code && <p className="text-xs text-red-600 mt-1">{cErrors.code}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="course-title" className="block text-xs font-medium mb-1">
+                      Course Title (English)
+                    </label>
+                    <input
+                      id="course-title"
+                      type="text"
+                      value={cTitle}
+                      onChange={(e) => setCTitle(e.target.value)}
+                      placeholder="Machine Learning Systems"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {cErrors.title && <p className="text-xs text-red-600 mt-1">{cErrors.title}</p>}
+                  </div>
+                  <div>
+                    <label htmlFor="course-title-am" className="block text-xs font-medium mb-1">
+                      Title (Amharic)
+                    </label>
+                    <input
+                      id="course-title-am"
+                      type="text"
+                      value={cTitleAm}
+                      onChange={(e) => setCTitleAm(e.target.value)}
+                      placeholder="ማሽን ለርኒንግ ሥርዓቶች"
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label htmlFor="course-credits" className="block text-xs font-medium mb-1">
+                        Credits
+                      </label>
+                      <input
+                        id="course-credits"
+                        type="number"
+                        min={1}
+                        max={12}
+                        value={cCredits}
+                        onChange={(e) => setCCredits(Number(e.target.value))}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="course-sem" className="block text-xs font-medium mb-1">
+                        Semester
+                      </label>
+                      <input
+                        id="course-sem"
+                        type="text"
+                        value={cSemester}
+                        onChange={(e) => setCSemester(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="course-desc" className="block text-xs font-medium mb-1">
+                    Course Description
+                  </label>
+                  <textarea
+                    id="course-desc"
+                    rows={2}
+                    value={cDesc}
+                    onChange={(e) => setCDesc(e.target.value)}
+                    placeholder="Concise syllabus summary..."
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busyAction}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>{t.addCourse}</span>
+                </button>
+              </form>
+            )}
+
+            <div className="flex flex-wrap gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <div className="flex-1 min-w-[200px] relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  aria-label="Filter courses"
+                  value={courseSearch}
+                  onChange={(e) => setCourseSearch(e.target.value)}
+                  placeholder={t.searchPlaceholder}
+                  className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                />
+              </div>
+              <select
+                aria-label="Filter by university"
+                value={univFilter}
+                onChange={(e) => setUnivFilter(e.target.value)}
+                className="px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+              >
+                <option value="all">{t.allUniversities}</option>
+                {universities.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.code} — {u.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredCourses.map((course) => {
+                const univ = univMap.get(course.universityId);
+                const dept = deptMap.get(course.departmentId);
+                const enrolled = enrolledIds.has(course.id);
+                return (
+                  <div
+                    key={course.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="text-xs text-slate-500 font-mono-tabular mb-1">
+                        {course.code} · {univ?.code || 'ETH'} · {dept?.code || 'DEPT'} · {course.credits} Cr
+                      </div>
+                      <h3 className="font-display text-base font-semibold">
+                        {language === 'am' && course.titleAm ? course.titleAm : course.title}
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-2">
+                        {course.description || 'Structured university course module.'}
+                      </p>
+                    </div>
+                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCourse(course)}
+                        className="px-3 py-1.5 text-xs font-medium bg-[#0F2D52] text-white rounded-lg hover:bg-[#163d6e] cursor-pointer"
+                      >
+                        {t.openCourseAction}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEnrollCourse(course)}
+                        disabled={enrolled}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-lg ${
+                          enrolled
+                            ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40'
+                            : 'border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer'
+                        }`}
+                      >
+                        {enrolled ? t.enrolledLabel : t.enrollAction}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* USERS & ROLES TAB */}
+        {activeTab === 'users' && canManageRoles(effectiveRole) && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="font-display text-base font-semibold">Institutional Role Management</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Assign Student, Teacher, or Administrator permissions across registered accounts.
+              </p>
+            </div>
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                <tr>
+                  <th className="py-3 px-4">User</th>
+                  <th className="py-3 px-4">Requested</th>
+                  <th className="py-3 px-4">Role</th>
+                  <th className="py-3 px-4">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {usersList.map((u) => (
+                  <tr key={u.uid}>
+                    <td className="py-3 px-4">
+                      <div className="font-medium">{u.displayName}</div>
+                      <div className="text-xs text-slate-500">{u.email}</div>
+                    </td>
+                    <td className="py-3 px-4 text-xs capitalize text-slate-500">
+                      {u.requestedRole || 'student'}
+                    </td>
+                    <td className="py-3 px-4">
+                      <select
+                        aria-label={`Role for ${u.displayName}`}
+                        value={u.role}
+                        disabled={u.role === 'super_admin' && effectiveRole !== 'super_admin'}
+                        onChange={(e) => onUpdateUserRole(u.uid, e.target.value as UserRole, u.status)}
+                        className="px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                      >
+                        <option value="student">student</option>
+                        <option value="teacher">teacher</option>
+                        <option value="admin">admin</option>
+                        {effectiveRole === 'super_admin' && <option value="super_admin">super_admin</option>}
+                      </select>
+                    </td>
+                    <td className="py-3 px-4 text-xs capitalize text-[#0D9488] font-medium">
+                      {u.status}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* AUDIT LOGS TAB */}
+        {activeTab === 'audit' && canViewAuditLogs(effectiveRole) && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+              <ClipboardList className="w-4 h-4 text-[#0D9488]" />
+              <h2 className="font-display text-base font-semibold">{t.auditHeading}</h2>
+            </div>
+            {auditLogs.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No audit entries recorded yet. Administrative actions are logged here automatically.
+              </div>
+            ) : (
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                  <tr>
+                    <th className="py-3 px-4">Actor</th>
+                    <th className="py-3 px-4">Action</th>
+                    <th className="py-3 px-4">Target</th>
+                    <th className="py-3 px-4">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {auditLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="py-3 px-4">
+                        <div className="text-xs font-medium">{log.actorEmail}</div>
+                        <div className="text-xs text-slate-500">{log.actorRole}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono-tabular text-xs font-semibold text-[#0F2D52] dark:text-slate-200">
+                        {log.action}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-500">
+                        {log.targetType} / {log.targetId}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
+                        {log.details}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {/* PROFILE & SETTINGS TAB */}
+        {activeTab === 'settings' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form
+              onSubmit={handleProfileSubmit}
+              className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+            >
+              <h2 className="font-display text-base font-semibold">{t.onboardingTitle}</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">{t.onboardingDesc}</p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="profile-name" className="block text-xs font-medium mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    id="profile-name"
+                    type="text"
+                    value={pName}
+                    onChange={(e) => setPName(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="profile-role-req" className="block text-xs font-medium mb-1">
+                    Academic Role Request
+                  </label>
+                  <select
+                    id="profile-role-req"
+                    value={pRequestedRole}
+                    onChange={(e) => setPRequestedRole(e.target.value as typeof pRequestedRole)}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                  >
+                    <option value="student">{t.roleStudent}</option>
+                    <option value="teacher">{t.roleTeacher} (Admin Approval)</option>
+                    <option value="admin">{t.roleAdmin} (Super Admin Approval)</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="profile-univ" className="block text-xs font-medium mb-1">
+                    University
+                  </label>
+                  <select
+                    id="profile-univ"
+                    value={pUnivId}
+                    onChange={(e) => {
+                      setPUnivId(e.target.value);
+                      setPDeptId('');
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                  >
+                    <option value="">Select University</option>
+                    {universities.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.code} — {u.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="profile-dept" className="block text-xs font-medium mb-1">
+                    Department
+                  </label>
+                  <select
+                    id="profile-dept"
+                    value={pDeptId}
+                    onChange={(e) => setPDeptId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                  >
+                    <option value="">Select Department</option>
+                    {deptOptionsForProfile.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busyAction}
+                className="px-5 py-2 text-sm font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
+              >
+                {t.saveProfile}
+              </button>
+            </form>
+
+            <div className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+              <h2 className="font-display text-base font-semibold">Appearance & Locale</h2>
+              <div>
+                <div className="text-xs text-slate-500 mb-2">Interface Theme</div>
+                <button
+                  type="button"
+                  onClick={onToggleDarkMode}
+                  className="w-full px-4 py-2 text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  {darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                </button>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500 mb-2">Study Language</div>
+                <div className="space-y-1.5">
+                  {LANGUAGES.map((lang) => (
+                    <button
+                      key={lang.code}
+                      type="button"
+                      disabled={!lang.ready}
+                      onClick={() => lang.ready && onChangeLanguage(lang.code)}
+                      className={`w-full flex items-center justify-between px-3 py-2 text-xs rounded-lg border transition-colors ${
+                        language === lang.code
+                          ? 'border-[#0D9488] bg-[#0D9488]/10 text-[#0D9488] font-semibold'
+                          : lang.ready
+                            ? 'border-slate-200 dark:border-slate-800 cursor-pointer'
+                            : 'border-slate-100 dark:border-slate-900 text-slate-400 cursor-not-allowed'
+                      }`}
+                    >
+                      <span>{lang.nativeLabel}</span>
+                      <span>{lang.ready ? 'Active' : 'Planned'}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};
