@@ -7,15 +7,19 @@ import {
   Building2,
   CalendarClock,
   CheckCheck,
+  CheckCircle2,
   ClipboardCheck,
   ClipboardList,
   Compass,
   Database,
+  FileCheck2,
   FileText,
   Layers,
   LayoutDashboard,
   LogOut,
+  Pencil,
   Plus,
+  RotateCcw,
   Search,
   Settings,
   Shield,
@@ -29,6 +33,8 @@ import type {
   Course,
   Department,
   Enrollment,
+  ExamQuestion,
+  Examination,
   LanguageCode,
   LearningMaterial,
   LearningProgress,
@@ -46,9 +52,11 @@ import {
   ETHIOPIAN_COLLEGES,
   filterCourses,
   filterDepartments,
+  filterExaminationsForQueue,
   normalizeUniversityCode,
   validateCourseInput,
   validateDepartmentInput,
+  validateExaminationUpdate,
   validateUniversityInput,
 } from '../lib/academicRules';
 import {
@@ -66,6 +74,7 @@ export type WorkspaceTab =
   | 'departments'
   | 'courses'
   | 'assignments'
+  | 'exams'
   | 'notifications'
   | 'users'
   | 'audit'
@@ -83,6 +92,7 @@ interface WorkspacePortalProps {
   enrollments: Enrollment[];
   assignments: Assignment[];
   submissions: Submission[];
+  examinations: Examination[];
   learningProgress: LearningProgress[];
   notifications: NotificationRecord[];
   aiUsage: AiUsageRecord[];
@@ -109,7 +119,19 @@ interface WorkspacePortalProps {
   onCreateCourse: (payload: Omit<Course, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onEnrollCourse: (course: Course) => Promise<void>;
   onUpdateUserRole: (uid: string, role: UserRole, status: 'active' | 'pending' | 'suspended') => Promise<void>;
+  onUpdateExamination: (
+    examId: string,
+    updates: {
+      title?: string;
+      difficulty?: Examination['difficulty'];
+      language?: 'en' | 'am';
+      status?: Examination['status'];
+      questions?: ExamQuestion[];
+    },
+  ) => Promise<void>;
+  onDeleteExamination: (examId: string) => Promise<void>;
   onOpenCourse: (course: Course, tab?: 'tutor' | 'materials' | 'exam' | 'assignments') => void;
+  onOpenExam: (course: Course, examId: string) => void;
   onMarkNotificationRead: (notificationId: string) => Promise<void>;
   onMarkAllNotificationsRead: () => Promise<void>;
   onSeedCatalog: () => Promise<void>;
@@ -127,6 +149,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   enrollments,
   assignments,
   submissions,
+  examinations,
   learningProgress,
   notifications,
   aiUsage,
@@ -147,7 +170,10 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   onCreateCourse,
   onEnrollCourse,
   onUpdateUserRole,
+  onUpdateExamination,
+  onDeleteExamination,
   onOpenCourse,
+  onOpenExam,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
   onSeedCatalog,
@@ -160,6 +186,13 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   const [deptUnivFilter, setDeptUnivFilter] = useState('all');
   const [deptCollegeFilter, setDeptCollegeFilter] = useState('all');
   const [assignStatusFilter, setAssignStatusFilter] = useState<'all' | 'pending' | 'submitted' | 'graded'>('all');
+  const [examStatusFilter, setExamStatusFilter] = useState<'all' | 'draft' | 'approved' | 'published'>('all');
+  const [examCourseFilter, setExamCourseFilter] = useState('all');
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
+  const [editExamTitle, setEditExamTitle] = useState('');
+  const [editExamQuestions, setEditExamQuestions] = useState<ExamQuestion[]>([]);
+  const [editExamError, setEditExamError] = useState<string | null>(null);
+  const [busyExamId, setBusyExamId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [failedCampusImgs, setFailedCampusImgs] = useState<Record<string, boolean>>({});
   const [showAllOverviewCampuses, setShowAllOverviewCampuses] = useState(false);
@@ -323,6 +356,22 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
       .sort((a, b) => a.dueDateIso.localeCompare(b.dueDateIso));
   }, [assignments, submissions, effectiveRole, activeUser.uid, assignStatusFilter]);
 
+  const visiblePortalExams = useMemo(
+    () =>
+      filterExaminationsForQueue({
+        examinations,
+        role: effectiveRole,
+        statusFilter: canManageCourses(effectiveRole) ? examStatusFilter : 'published',
+        courseId: examCourseFilter,
+      }),
+    [examinations, effectiveRole, examStatusFilter, examCourseFilter],
+  );
+
+  const pendingApprovalCount = useMemo(
+    () => examinations.filter((e) => e.status === 'draft' || e.status === 'approved').length,
+    [examinations],
+  );
+
   const deptOptionsForCourseForm = useMemo(
     () => departments.filter((d) => !cUnivId || d.universityId === cUnivId),
     [departments, cUnivId],
@@ -332,6 +381,78 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
     () => departments.filter((d) => !pUnivId || d.universityId === pUnivId),
     [departments, pUnivId],
   );
+
+  function startEditingExam(exam: Examination) {
+    setEditingExamId(exam.id);
+    setEditExamTitle(exam.title);
+    setEditExamQuestions(
+      exam.questions.map((q) => ({
+        ...q,
+        options: [...q.options],
+      })),
+    );
+    setEditExamError(null);
+  }
+
+  async function handleSavePortalExamEdits(exam: Examination) {
+    if (busyExamId) return;
+    const cleanedQuestions = editExamQuestions.map((q) => {
+      const cleanOpts = q.options.map((o) => o.trim()).filter(Boolean);
+      const safeAnswer = cleanOpts.includes(q.correctAnswer.trim())
+        ? q.correctAnswer.trim()
+        : cleanOpts[0] || '';
+      return {
+        ...q,
+        prompt: q.prompt.trim(),
+        options: cleanOpts,
+        correctAnswer: safeAnswer,
+        explanation: q.explanation.trim(),
+      };
+    });
+    const validation = validateExaminationUpdate({
+      title: editExamTitle,
+      questions: cleanedQuestions,
+      status: exam.status,
+    });
+    if (!validation.valid) {
+      setEditExamError(Object.values(validation.errors)[0] || 'Please check examination inputs.');
+      return;
+    }
+    setEditExamError(null);
+    setBusyExamId(exam.id);
+    try {
+      await onUpdateExamination(exam.id, {
+        title: editExamTitle.trim(),
+        questions: cleanedQuestions,
+      });
+      setEditingExamId(null);
+    } finally {
+      setBusyExamId(null);
+    }
+  }
+
+  async function handleTransitionPortalExam(exam: Examination, nextStatus: Examination['status']) {
+    if (busyExamId) return;
+    setBusyExamId(exam.id);
+    try {
+      await onUpdateExamination(exam.id, { status: nextStatus });
+    } finally {
+      setBusyExamId(null);
+    }
+  }
+
+  async function handleDeletePortalExam(examId: string) {
+    if (busyExamId) return;
+    setBusyExamId(examId);
+    try {
+      await onDeleteExamination(examId);
+      if (editingExamId === examId) {
+        setEditingExamId(null);
+      }
+    } finally {
+      setBusyExamId(null);
+    }
+  }
 
   async function handleUniversitySubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -482,6 +603,15 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
         canManageCourses(effectiveRole)
           ? submissions.filter((s) => s.status === 'submitted').length
           : analyticsSummary.pendingAssignmentsCount,
+    },
+    {
+      id: 'exams',
+      label: t.portalExams,
+      icon: <FileCheck2 className="w-4 h-4" />,
+      visible: true,
+      countBadge: canManageCourses(effectiveRole)
+        ? pendingApprovalCount
+        : examinations.filter((e) => e.status === 'published').length,
     },
     {
       id: 'notifications',
@@ -1767,6 +1897,356 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                           </button>
                         )}
                       </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* EXAMS & APPROVAL QUEUE TAB */}
+        {activeTab === 'exams' && (
+          <div className="space-y-5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  {canManageCourses(effectiveRole) ? t.examQueueHeading : t.studentExamsHeading}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {canManageCourses(effectiveRole) ? t.examQueueSubheading : t.studentExamsSubheading}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+                <select
+                  aria-label="Filter examinations by course"
+                  value={examCourseFilter}
+                  onChange={(e) => setExamCourseFilter(e.target.value)}
+                  className="w-full sm:w-auto max-w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                >
+                  <option value="all">{language === 'am' ? 'ሁሉም ኮርሶች' : 'All Courses'}</option>
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} — {language === 'am' && c.titleAm ? c.titleAm : c.title}
+                    </option>
+                  ))}
+                </select>
+
+                {canManageCourses(effectiveRole) && (
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg text-xs">
+                    {(['all', 'draft', 'approved', 'published'] as const).map((statusOpt) => (
+                      <button
+                        key={statusOpt}
+                        type="button"
+                        onClick={() => setExamStatusFilter(statusOpt)}
+                        className={`px-2.5 py-1 rounded-md capitalize font-medium cursor-pointer transition-colors ${
+                          examStatusFilter === statusOpt
+                            ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {statusOpt}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {visiblePortalExams.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500">
+                {language === 'am'
+                  ? 'በተመረጠው ማጣሪያ ምንም ፈተና አልተገኘም።'
+                  : 'No examinations match the selected filter.'}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {visiblePortalExams.map((exam) => {
+                  const course = courseMap.get(exam.courseId);
+                  const univ = univMap.get(exam.universityId);
+                  const isEditingThis = editingExamId === exam.id;
+                  const isBusyThis = busyExamId === exam.id;
+                  const statusTone =
+                    exam.status === 'published'
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : exam.status === 'approved'
+                        ? 'text-[#0F2D52] dark:text-[#2dd4bf]'
+                        : 'text-[#CA8A04]';
+
+                  return (
+                    <div
+                      key={exam.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div className="space-y-1">
+                          <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                            <span>{course?.code || exam.courseId}</span>
+                            <span> · {univ?.code || 'ETH'}</span>
+                            <span> · {exam.difficulty}</span>
+                            <span> · {exam.questions.length} {language === 'am' ? 'ጥያቄዎች' : 'questions'}</span>
+                            <span> · </span>
+                            <span className={`font-semibold uppercase ${statusTone}`}>{exam.status}</span>
+                          </div>
+                          <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                            {exam.title}
+                          </h3>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {course && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenExam(course, exam.id)}
+                              className="px-3 py-1.5 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
+                            >
+                              {canManageCourses(effectiveRole)
+                                ? language === 'am'
+                                  ? 'ፈተናውን ክፈት'
+                                  : 'Open Exam'
+                                : language === 'am'
+                                  ? 'ፈተና ውሰድ'
+                                  : 'Take Practice Exam'}
+                            </button>
+                          )}
+
+                          {canManageCourses(effectiveRole) && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  isEditingThis ? setEditingExamId(null) : startEditingExam(exam)
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{isEditingThis ? (language === 'am' ? 'ዝጋ' : 'Cancel Edit') : t.editQuestionsAction}</span>
+                              </button>
+
+                              {exam.status === 'draft' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusyThis}
+                                  onClick={() => handleTransitionPortalExam(exam, 'approved')}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-lg cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{t.approveDraftAction}</span>
+                                </button>
+                              )}
+
+                              {exam.status === 'approved' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusyThis}
+                                  onClick={() => handleTransitionPortalExam(exam, 'published')}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg cursor-pointer"
+                                >
+                                  <FileCheck2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{t.publishExamAction}</span>
+                                </button>
+                              )}
+
+                              {exam.status !== 'draft' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusyThis}
+                                  onClick={() => handleTransitionPortalExam(exam, 'draft')}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{t.returnDraftAction}</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isBusyThis}
+                                onClick={() => handleDeletePortalExam(exam.id)}
+                                aria-label={`Delete examination ${exam.title}`}
+                                className="p-1.5 text-slate-400 hover:text-red-600 rounded-md cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" aria-hidden="true" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {!isEditingThis && exam.questions.length > 0 && (
+                        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                          {exam.questions.slice(0, 2).map((q, qIdx) => (
+                            <div key={q.id} className="truncate">
+                              <span className="font-mono-tabular text-slate-400 mr-1.5">Q{qIdx + 1}.</span>
+                              <span>{q.prompt}</span>
+                            </div>
+                          ))}
+                          {exam.questions.length > 2 && (
+                            <div className="text-slate-400">
+                              + {exam.questions.length - 2} more question(s)
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {isEditingThis && canManageCourses(effectiveRole) && (
+                        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                          <div>
+                            <label htmlFor={`portal-exam-title-${exam.id}`} className="block text-xs font-medium mb-1">
+                              {language === 'am' ? 'የፈተና ርዕስ' : 'Examination Title'}
+                            </label>
+                            <input
+                              id={`portal-exam-title-${exam.id}`}
+                              type="text"
+                              value={editExamTitle}
+                              onChange={(e) => setEditExamTitle(e.target.value)}
+                              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                            />
+                          </div>
+
+                          <div className="space-y-3">
+                            {editExamQuestions.map((q, qIdx) => (
+                              <div
+                                key={q.id}
+                                className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3"
+                              >
+                                <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                  <span>Question {qIdx + 1}</span>
+                                  {editExamQuestions.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditExamQuestions((prev) => prev.filter((_, idx) => idx !== qIdx))
+                                      }
+                                      className="text-red-600 hover:underline cursor-pointer"
+                                    >
+                                      Remove
+                                    </button>
+                                  )}
+                                </div>
+                                <div>
+                                  <label htmlFor={`portal-q-prompt-${q.id}`} className="block text-[11px] text-slate-500 mb-1">
+                                    Question Prompt
+                                  </label>
+                                  <input
+                                    id={`portal-q-prompt-${q.id}`}
+                                    type="text"
+                                    value={q.prompt}
+                                    onChange={(e) =>
+                                      setEditExamQuestions((prev) =>
+                                        prev.map((item, idx) =>
+                                          idx === qIdx ? { ...item, prompt: e.target.value } : item,
+                                        ),
+                                      )
+                                    }
+                                    className="w-full px-3 py-1.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md"
+                                  />
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  {q.options.map((opt, optIdx) => (
+                                    <div key={optIdx}>
+                                      <label
+                                        htmlFor={`portal-q-${q.id}-opt-${optIdx}`}
+                                        className="block text-[11px] text-slate-500 mb-1"
+                                      >
+                                        Option {optIdx + 1}
+                                      </label>
+                                      <input
+                                        id={`portal-q-${q.id}-opt-${optIdx}`}
+                                        type="text"
+                                        value={opt}
+                                        onChange={(e) =>
+                                          setEditExamQuestions((prev) =>
+                                            prev.map((item, idx) => {
+                                              if (idx !== qIdx) return item;
+                                              const prevOpt = item.options[optIdx];
+                                              const nextOpts = item.options.map((o, i) =>
+                                                i === optIdx ? e.target.value : o,
+                                              );
+                                              const nextCorrect =
+                                                item.correctAnswer === prevOpt ? e.target.value : item.correctAnswer;
+                                              return { ...item, options: nextOpts, correctAnswer: nextCorrect };
+                                            }),
+                                          )
+                                        }
+                                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md"
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <div>
+                                    <label htmlFor={`portal-q-ans-${q.id}`} className="block text-[11px] text-slate-500 mb-1">
+                                      Correct Answer
+                                    </label>
+                                    <select
+                                      id={`portal-q-ans-${q.id}`}
+                                      value={q.correctAnswer}
+                                      onChange={(e) =>
+                                        setEditExamQuestions((prev) =>
+                                          prev.map((item, idx) =>
+                                            idx === qIdx ? { ...item, correctAnswer: e.target.value } : item,
+                                          ),
+                                        )
+                                      }
+                                      className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md"
+                                    >
+                                      {q.options
+                                        .map((o) => o.trim())
+                                        .filter(Boolean)
+                                        .map((optVal, i) => (
+                                          <option key={i} value={optVal}>
+                                            {optVal}
+                                          </option>
+                                        ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`portal-q-exp-${q.id}`} className="block text-[11px] text-slate-500 mb-1">
+                                      Explanation
+                                    </label>
+                                    <input
+                                      id={`portal-q-exp-${q.id}`}
+                                      type="text"
+                                      value={q.explanation}
+                                      onChange={(e) =>
+                                        setEditExamQuestions((prev) =>
+                                          prev.map((item, idx) =>
+                                            idx === qIdx ? { ...item, explanation: e.target.value } : item,
+                                          ),
+                                        )
+                                      }
+                                      className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {editExamError && <p className="text-xs text-red-600">{editExamError}</p>}
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingExamId(null)}
+                              className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+                            >
+                              {language === 'am' ? 'ተወው' : 'Cancel'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusyThis}
+                              onClick={() => handleSavePortalExamEdits(exam)}
+                              className="px-4 py-1.5 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-lg cursor-pointer"
+                            >
+                              {isBusyThis ? 'Saving...' : t.saveExamEditsAction}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

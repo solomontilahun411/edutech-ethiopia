@@ -6,10 +6,14 @@ import {
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  FileCheck2,
   FileText,
   Loader2,
   Lock,
+  Pencil,
   Plus,
+  RotateCcw,
+  Search,
   Send,
   Sparkles,
   Trash2,
@@ -22,6 +26,7 @@ import type {
   Department,
   ExamQuestion,
   Examination,
+  GroundedPassage,
   LanguageCode,
   LearningMaterial,
   Submission,
@@ -31,22 +36,22 @@ import type {
   UserRole,
 } from '../types/academic';
 import {
+  filterExaminationsForQueue,
   MATERIAL_MAX_CONTENT_LENGTH,
   validateAssignmentInput,
+  validateExaminationUpdate,
   validateGradeInput,
   validateMaterialInput,
   validateSubmissionInput,
 } from '../lib/academicRules';
+import { hybridRankMaterialChunks, splitMaterialIntoChunks } from '../lib/chunking';
 import { getCurrentIdToken } from '../lib/firebase';
 import {
   appendConversationMessage,
   ensureCourseConversation,
   getStudentLearningProgress,
   listConversationMessages,
-  listCourseExaminations,
   recordAiUsageEvent,
-  saveCourseExamination,
-  updateExaminationStatus,
   upsertLearningProgress,
 } from '../lib/firestoreService';
 import { getCopy } from '../lib/i18n';
@@ -58,10 +63,12 @@ interface CourseWorkspaceModalProps {
   materials: LearningMaterial[];
   assignments?: Assignment[];
   submissions?: Submission[];
+  examinations?: Examination[];
   language: LanguageCode;
   isAuthenticated?: boolean;
   isEnrolled: boolean;
   initialTab?: 'tutor' | 'materials' | 'exam' | 'assignments';
+  initialExamId?: string;
   canManageMaterials?: boolean;
   canDeleteAllMaterials?: boolean;
   currentUserUid?: string;
@@ -78,6 +85,26 @@ interface CourseWorkspaceModalProps {
     score: number,
     feedback: string,
   ) => Promise<void>;
+  onCreateExamination?: (payload: {
+    courseId: string;
+    universityId: string;
+    title: string;
+    difficulty: Examination['difficulty'];
+    language: 'en' | 'am';
+    status: Examination['status'];
+    questions: ExamQuestion[];
+  }) => Promise<Examination>;
+  onUpdateExamination?: (
+    examId: string,
+    updates: {
+      title?: string;
+      difficulty?: Examination['difficulty'];
+      language?: 'en' | 'am';
+      status?: Examination['status'];
+      questions?: ExamQuestion[];
+    },
+  ) => Promise<void>;
+  onDeleteExamination?: (examId: string) => Promise<void>;
   onEnroll: (course: Course) => void;
   onClose: () => void;
 }
@@ -89,10 +116,12 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   materials,
   assignments = [],
   submissions = [],
+  examinations = [],
   language,
   isAuthenticated = false,
   isEnrolled,
   initialTab = 'tutor',
+  initialExamId,
   canManageMaterials = false,
   canDeleteAllMaterials = false,
   currentUserUid,
@@ -104,6 +133,9 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   onCreateAssignment,
   onSubmitAssignment,
   onGradeSubmission,
+  onCreateExamination,
+  onUpdateExamination,
+  onDeleteExamination,
   onEnroll,
   onClose,
 }) => {
@@ -134,23 +166,38 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     },
   ]);
 
-  // Exam generator state
+  // Exam generator & approval queue state
   const [examTopic, setExamTopic] = useState(course.title);
   const [examDifficulty, setExamDifficulty] = useState<'introductory' | 'intermediate' | 'advanced'>('intermediate');
   const [examLoading, setExamLoading] = useState(false);
   const [examError, setExamError] = useState<string | null>(null);
   const [examTitle, setExamTitle] = useState('');
   const [questions, setQuestions] = useState<ExamQuestion[]>([]);
+  const [activeExamId, setActiveExamId] = useState<string | null>(null);
+  const [editingActiveExam, setEditingActiveExam] = useState(false);
+  const [editDraftTitle, setEditDraftTitle] = useState('');
+  const [editDraftQuestions, setEditDraftQuestions] = useState<ExamQuestion[]>([]);
+  const [editDraftError, setEditDraftError] = useState<string | null>(null);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, string>>({});
   const [showExamResults, setShowExamResults] = useState(false);
-  const [savedExams, setSavedExams] = useState<Examination[]>([]);
-  const [loadingSavedExams, setLoadingSavedExams] = useState(false);
   const [savingExam, setSavingExam] = useState(false);
   const [updatingExamId, setUpdatingExamId] = useState<string | null>(null);
   const [examPersistMessage, setExamPersistMessage] = useState<string | null>(null);
+  const [messageGrounding, setMessageGrounding] = useState<
+    Record<string, { retrievalMode: 'semantic-hybrid' | 'lexical'; passages: GroundedPassage[] }>
+  >({});
+  const [examGrounding, setExamGrounding] = useState<{
+    retrievalMode: 'semantic-hybrid' | 'lexical';
+    passages: GroundedPassage[];
+  } | null>(null);
 
-  // Material upload state
-  const [showUploadForm, setShowUploadForm] = useState(initialTab === 'materials');
+  // Material upload & semantic search state
+  const [showUploadForm, setShowUploadForm] = useState(false);
+  const [semanticQuery, setSemanticQuery] = useState('');
+  const [semanticSearching, setSemanticSearching] = useState(false);
+  const [semanticResults, setSemanticResults] = useState<GroundedPassage[] | null>(null);
+  const [semanticMode, setSemanticMode] = useState<'semantic-hybrid' | 'lexical' | null>(null);
+  const [semanticError, setSemanticError] = useState<string | null>(null);
   const [matTitle, setMatTitle] = useState('');
   const [matTitleAm, setMatTitleAm] = useState('');
   const [matType, setMatType] = useState<LearningMaterial['type']>('lecture_note');
@@ -204,8 +251,38 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
 
   useEffect(() => {
     setActiveTab(initialTab);
-    setShowUploadForm(initialTab === 'materials');
+    setShowUploadForm(false);
+    setSemanticResults(null);
+    setSemanticQuery('');
   }, [course.id, initialTab]);
+
+  const visibleCourseExams = useMemo(
+    () =>
+      filterExaminationsForQueue({
+        examinations,
+        role: userRole,
+        courseId: course.id,
+      }),
+    [examinations, userRole, course.id],
+  );
+
+  const activeSavedExam = useMemo(
+    () => visibleCourseExams.find((e) => e.id === activeExamId) ?? null,
+    [visibleCourseExams, activeExamId],
+  );
+
+  useEffect(() => {
+    if (!initialExamId) return;
+    const matched = visibleCourseExams.find((e) => e.id === initialExamId);
+    if (matched) {
+      setActiveExamId(matched.id);
+      setExamTitle(matched.title);
+      setQuestions(matched.questions);
+      setSelectedAnswers({});
+      setShowExamResults(false);
+      setEditingActiveExam(false);
+    }
+  }, [initialExamId, visibleCourseExams]);
 
   useEffect(() => {
     let active = true;
@@ -241,31 +318,6 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
       active = false;
     };
   }, [canUseAiEndpoints, course.id, course.code, course.title, course.universityId, currentUserUid, language, welcomeMessage]);
-
-  useEffect(() => {
-    let active = true;
-    if (activeTab !== 'exam' || !canUseAiEndpoints) {
-      return;
-    }
-    setLoadingSavedExams(true);
-    listCourseExaminations(course.id, {
-      role: userRole,
-      universityId: userProfile?.universityId || '',
-    })
-      .then((rows) => {
-        if (active) setSavedExams(rows);
-      })
-      .catch(() => {
-        if (active) setSavedExams([]);
-      })
-      .finally(() => {
-        if (active) setLoadingSavedExams(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [activeTab, canUseAiEndpoints, course.id, userProfile?.universityId, userRole]);
 
   const courseMaterials = useMemo(
     () => materials.filter((m) => m.courseId === course.id),
@@ -625,6 +677,17 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
         evaluationStatus: data.evaluationStatus,
         followUpPrompts: data.followUpPrompts || [],
       };
+      if (Array.isArray(data.groundedPassages) && data.groundedPassages.length > 0) {
+        const mode: 'semantic-hybrid' | 'lexical' =
+          data.retrievalMode === 'semantic-hybrid' ? 'semantic-hybrid' : 'lexical';
+        setMessageGrounding((prev) => ({
+          ...prev,
+          [assistantMsg.id]: {
+            retrievalMode: mode,
+            passages: data.groundedPassages as GroundedPassage[],
+          },
+        }));
+      }
       setMessages((prev) => [...prev, assistantMsg]);
 
       if (currentUserUid) {
@@ -720,8 +783,18 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
         throw new Error(data.error || 'Failed to generate examination.');
       }
       const nextQuestions = Array.isArray(data.questions) ? (data.questions as ExamQuestion[]) : [];
+      setActiveExamId(null);
+      setEditingActiveExam(false);
       setExamTitle(data.examTitle || `${course.code} Practice Assessment`);
       setQuestions(nextQuestions);
+      if (Array.isArray(data.groundedPassages) && data.groundedPassages.length > 0) {
+        setExamGrounding({
+          retrievalMode: data.retrievalMode === 'semantic-hybrid' ? 'semantic-hybrid' : 'lexical',
+          passages: data.groundedPassages as GroundedPassage[],
+        });
+      } else {
+        setExamGrounding(null);
+      }
 
       if (currentUserUid) {
         void recordAiUsageEvent({
@@ -740,13 +813,13 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     }
   }
 
-  async function handleSaveGeneratedExam(targetStatus: 'draft' | 'published') {
-    if (!userProfile || !canManageMaterials || questions.length === 0 || savingExam) return;
+  async function handleSaveGeneratedExam(targetStatus: Examination['status']) {
+    if (!onCreateExamination || !canManageMaterials || questions.length === 0 || savingExam) return;
     setSavingExam(true);
     setExamError(null);
     setExamPersistMessage(null);
     try {
-      const examId = await saveCourseExamination(userProfile, {
+      const created = await onCreateExamination({
         courseId: course.id,
         universityId: course.universityId,
         title: examTitle || `${course.code} Practice Assessment`,
@@ -755,28 +828,19 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
         status: targetStatus,
         questions,
       });
-      setSavedExams((prev) => [
-        {
-          id: examId,
-          courseId: course.id,
-          universityId: course.universityId,
-          title: examTitle || `${course.code} Practice Assessment`,
-          difficulty: examDifficulty,
-          language: language === 'am' ? 'am' : 'en',
-          status: targetStatus,
-          createdByUid: userProfile.uid,
-          questions,
-        },
-        ...prev,
-      ]);
+      setActiveExamId(created.id);
       setExamPersistMessage(
         targetStatus === 'published'
           ? language === 'am'
             ? 'ፈተናው ለተማሪዎች ታትሟል።'
             : 'Examination saved and published to enrolled students.'
-          : language === 'am'
-            ? 'ፈተናው እንደ ረቂቅ ተቀምጧል።'
-            : 'Examination saved as draft for instructor review.',
+          : targetStatus === 'approved'
+            ? language === 'am'
+              ? 'ፈተናው ጸድቋል።'
+              : 'Examination saved and approved for publication.'
+            : language === 'am'
+              ? 'ፈተናው እንደ ረቂቅ ተቀምጧል።'
+              : 'Examination saved as draft for instructor review.',
       );
     } catch (err: unknown) {
       setExamError(err instanceof Error ? err.message : 'Unable to save examination.');
@@ -785,20 +849,169 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     }
   }
 
-  async function handlePublishSavedExam(exam: Examination) {
-    if (!userProfile || !canManageMaterials || updatingExamId) return;
+  async function handleTransitionSavedExam(exam: Examination, nextStatus: Examination['status']) {
+    if (!onUpdateExamination || !canManageMaterials || updatingExamId) return;
     setUpdatingExamId(exam.id);
     setExamError(null);
     try {
-      await updateExaminationStatus(userProfile, exam.id, 'published');
-      setSavedExams((prev) => prev.map((e) => (e.id === exam.id ? { ...e, status: 'published' } : e)));
+      await onUpdateExamination(exam.id, { status: nextStatus });
       setExamPersistMessage(
-        language === 'am' ? `"${exam.title}" ለተማሪዎች ታትሟል።` : `Published "${exam.title}" to enrolled students.`,
+        nextStatus === 'published'
+          ? language === 'am'
+            ? `"${exam.title}" ለተማሪዎች ታትሟል።`
+            : `Published "${exam.title}" to enrolled students.`
+          : nextStatus === 'approved'
+            ? language === 'am'
+              ? `"${exam.title}" ጸድቋል።`
+              : `Approved "${exam.title}" for publication.`
+            : language === 'am'
+              ? `"${exam.title}" ወደ ረቂቅ ተመልሷል።`
+              : `Returned "${exam.title}" to draft.`,
       );
     } catch (err: unknown) {
-      setExamError(err instanceof Error ? err.message : 'Unable to publish examination.');
+      setExamError(err instanceof Error ? err.message : 'Unable to update examination status.');
     } finally {
       setUpdatingExamId(null);
+    }
+  }
+
+  async function handleDeleteSavedExam(exam: Examination) {
+    if (!onDeleteExamination || !canManageMaterials || updatingExamId) return;
+    setUpdatingExamId(exam.id);
+    setExamError(null);
+    try {
+      await onDeleteExamination(exam.id);
+      if (activeExamId === exam.id) {
+        setActiveExamId(null);
+        setQuestions([]);
+        setExamTitle('');
+        setEditingActiveExam(false);
+      }
+      setExamPersistMessage(
+        language === 'am' ? `"${exam.title}" ተሰርዟል።` : `Removed "${exam.title}".`,
+      );
+    } catch (err: unknown) {
+      setExamError(err instanceof Error ? err.message : 'Unable to remove examination.');
+    } finally {
+      setUpdatingExamId(null);
+    }
+  }
+
+  function openModalQuestionEditor() {
+    setEditDraftTitle(examTitle);
+    setEditDraftQuestions(
+      questions.map((q) => ({
+        ...q,
+        options: [...q.options],
+      })),
+    );
+    setEditDraftError(null);
+    setEditingActiveExam(true);
+  }
+
+  async function handleSaveModalExamEdits() {
+    const cleaned = editDraftQuestions.map((q) => {
+      const cleanOpts = q.options.map((o) => o.trim()).filter(Boolean);
+      const safeAns = cleanOpts.includes(q.correctAnswer.trim())
+        ? q.correctAnswer.trim()
+        : cleanOpts[0] || '';
+      return {
+        ...q,
+        prompt: q.prompt.trim(),
+        options: cleanOpts,
+        correctAnswer: safeAns,
+        explanation: q.explanation.trim(),
+      };
+    });
+    const validation = validateExaminationUpdate({
+      title: editDraftTitle,
+      questions: cleaned,
+      status: activeSavedExam?.status ?? 'draft',
+    });
+    if (!validation.valid) {
+      setEditDraftError(Object.values(validation.errors)[0] || 'Check question fields.');
+      return;
+    }
+    setEditDraftError(null);
+    if (activeSavedExam && onUpdateExamination) {
+      setUpdatingExamId(activeSavedExam.id);
+      try {
+        await onUpdateExamination(activeSavedExam.id, {
+          title: editDraftTitle.trim(),
+          questions: cleaned,
+        });
+      } finally {
+        setUpdatingExamId(null);
+      }
+    }
+    setExamTitle(editDraftTitle.trim());
+    setQuestions(cleaned);
+    setEditingActiveExam(false);
+    setExamPersistMessage(
+      language === 'am' ? 'የፈተናው ጥያቄዎች ተስተካክለዋል።' : 'Examination questions updated.',
+    );
+  }
+
+  async function handleSemanticSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const query = semanticQuery.trim();
+    if (!query || semanticSearching) return;
+    setSemanticError(null);
+    setSemanticSearching(true);
+    try {
+      if (canUseAiEndpoints) {
+        const idToken = await getCurrentIdToken();
+        if (idToken) {
+          const res = await fetch('/api/ai/semantic-search', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              courseId: course.id,
+              universityId: course.universityId,
+              query,
+              limit: 5,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.error || 'Semantic search failed.');
+          }
+          setSemanticResults(Array.isArray(data.passages) ? (data.passages as GroundedPassage[]) : []);
+          setSemanticMode(data.retrievalMode === 'semantic-hybrid' ? 'semantic-hybrid' : 'lexical');
+          return;
+        }
+      }
+
+      // Preview-mode / local fallback ranking over strictly course-scoped materials
+      const materialMap = new Map(courseMaterials.map((m) => [m.id, m]));
+      const chunks = courseMaterials.flatMap((m) => splitMaterialIntoChunks(m));
+      const ranked = hybridRankMaterialChunks({
+        query,
+        chunks,
+        courseId: course.id,
+        limit: 5,
+      }).filter((item) => item.score > 0);
+      const passages: GroundedPassage[] = ranked.map((item) => {
+        const parent = materialMap.get(item.chunk.materialId);
+        return {
+          chunkId: item.chunk.id,
+          materialId: item.chunk.materialId,
+          title: parent?.title || 'Course Material',
+          pageNumber: item.chunk.pageNumber,
+          excerpt: item.chunk.content.slice(0, 260),
+          score: item.score,
+          retrievalMode: 'lexical',
+        };
+      });
+      setSemanticResults(passages);
+      setSemanticMode('lexical');
+    } catch (err: unknown) {
+      setSemanticError(err instanceof Error ? err.message : 'Unable to search course materials.');
+    } finally {
+      setSemanticSearching(false);
     }
   }
 
@@ -973,6 +1186,33 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                         {msg.citations.join(' · ')}
                       </div>
                     )}
+                    {messageGrounding[msg.id] && messageGrounding[msg.id].passages.length > 0 && (
+                      <div className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {t.groundedEvidenceHeading} ·{' '}
+                          <span className="text-[#0D9488]">
+                            {messageGrounding[msg.id].retrievalMode === 'semantic-hybrid'
+                              ? 'Semantic + Lexical Hybrid (gemini-embedding-2)'
+                              : 'Bilingual Lexical Match'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {messageGrounding[msg.id].passages.slice(0, 2).map((p) => (
+                            <div
+                              key={p.chunkId}
+                              className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs space-y-1"
+                            >
+                              <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                                {p.title} · p.{p.pageNumber}
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                                {p.excerpt}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     {msg.followUpPrompts && msg.followUpPrompts.length > 0 && (
                       <div className="mt-3 flex flex-wrap gap-2">
                         {msg.followUpPrompts.map((fp, idx) => (
@@ -1096,6 +1336,100 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                   </button>
                 )}
               </div>
+
+              {/* Semantic Course Material Search */}
+              <form
+                onSubmit={handleSemanticSearchSubmit}
+                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center gap-2"
+              >
+                <div className="flex-1 min-w-[200px] relative">
+                  <Search
+                    className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="course-semantic-search-input"
+                    type="text"
+                    aria-label={t.semanticSearchAction}
+                    value={semanticQuery}
+                    onChange={(e) => setSemanticQuery(e.target.value)}
+                    placeholder={t.semanticSearchPlaceholder}
+                    className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={semanticSearching || !semanticQuery.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {semanticSearching && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                  <span>{t.semanticSearchAction}</span>
+                </button>
+                {semanticResults !== null && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSemanticResults(null);
+                      setSemanticQuery('');
+                      setSemanticError(null);
+                    }}
+                    className="px-3 py-2 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-white dark:hover:bg-slate-900 cursor-pointer"
+                  >
+                    {language === 'am' ? 'አጽዳ' : 'Clear'}
+                  </button>
+                )}
+              </form>
+
+              {semanticError && (
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+                  {semanticError}
+                </div>
+              )}
+
+              {semanticResults !== null && (
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {t.groundedEvidenceHeading} ({semanticResults.length})
+                    </span>
+                    {semanticMode && (
+                      <span className="text-[#0D9488] font-medium">
+                        {semanticMode === 'semantic-hybrid'
+                          ? 'Semantic + Lexical Hybrid (gemini-embedding-2)'
+                          : 'Course-Scoped Lexical Match'}
+                      </span>
+                    )}
+                  </div>
+                  {semanticResults.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      {language === 'am'
+                        ? 'በዚህ ኮርስ ሰነዶች ውስጥ ተዛማጅ ምንባብ አልተገኘም።'
+                        : 'No matching course passages found for that query.'}
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {semanticResults.map((p) => (
+                        <div
+                          key={p.chunkId}
+                          className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2 font-mono-tabular">
+                            <span className="font-semibold text-[#0F2D52] dark:text-slate-200">
+                              {p.title} · Page {p.pageNumber}
+                            </span>
+                            <span className="text-[#0D9488]">
+                              Score {(p.score * 100).toFixed(0)}%
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {p.excerpt}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {canManageMaterials && onCreateMaterial && showUploadForm && (
                 <form
@@ -1416,50 +1750,139 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                 </div>
               )}
 
-              {canUseAiEndpoints && (loadingSavedExams || savedExams.length > 0) && (
+              {visibleCourseExams.length > 0 && (
                 <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2.5">
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
                     <span className="inline-flex items-center gap-1.5">
                       <BookmarkCheck className="w-3.5 h-3.5 text-[#0D9488]" aria-hidden="true" />
                       <span>
-                        {language === 'am' ? 'የተቀመጡ የኮርስ ፈተናዎች' : 'Saved Course Examinations'}
+                        {canManageMaterials
+                          ? language === 'am'
+                            ? 'የኮርስ ፈተናዎች እና ማጽደቂያ'
+                            : 'Course Examinations & Approval Queue'
+                          : language === 'am'
+                            ? 'የታተሙ የኮርስ ፈተናዎች'
+                            : 'Published Course Examinations'}
                       </span>
                     </span>
-                    {loadingSavedExams && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}
+                    <span className="font-mono-tabular text-slate-400">
+                      {visibleCourseExams.length}
+                    </span>
                   </div>
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {savedExams.map((exam) => (
-                      <div key={exam.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div>
-                          <div className="font-medium text-slate-900 dark:text-white">{exam.title}</div>
-                          <div className="text-slate-500 dark:text-slate-400">
-                            {exam.difficulty} · {exam.questions.length} questions · {exam.status}
+                    {visibleCourseExams.map((exam) => {
+                      const isActive = activeExamId === exam.id;
+                      const statusTone =
+                        exam.status === 'published'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : exam.status === 'approved'
+                            ? 'text-[#0F2D52] dark:text-[#2dd4bf]'
+                            : 'text-[#CA8A04]';
+                      return (
+                        <div key={exam.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-medium text-slate-900 dark:text-white">{exam.title}</div>
+                            <div className="text-slate-500 dark:text-slate-400 font-mono-tabular">
+                              {exam.difficulty} · {exam.questions.length} questions ·{' '}
+                              <span className={`font-semibold uppercase ${statusTone}`}>{exam.status}</span>
+                            </div>
                           </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {canManageMaterials && exam.status !== 'published' && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canManageMaterials && exam.status === 'draft' && (
+                              <button
+                                type="button"
+                                disabled={updatingExamId === exam.id}
+                                onClick={() => handleTransitionSavedExam(exam, 'approved')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-md cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                <span>{t.approveDraftAction}</span>
+                              </button>
+                            )}
+                            {canManageMaterials && exam.status === 'approved' && (
+                              <button
+                                type="button"
+                                disabled={updatingExamId === exam.id}
+                                onClick={() => handleTransitionSavedExam(exam, 'published')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 font-medium bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-md cursor-pointer"
+                              >
+                                <FileCheck2 className="w-3 h-3" aria-hidden="true" />
+                                <span>{t.publishExamAction}</span>
+                              </button>
+                            )}
+                            {canManageMaterials && exam.status !== 'draft' && (
+                              <button
+                                type="button"
+                                disabled={updatingExamId === exam.id}
+                                onClick={() => handleTransitionSavedExam(exam, 'draft')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-md cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                                <span>{t.returnDraftAction}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
-                              disabled={updatingExamId === exam.id}
-                              onClick={() => handlePublishSavedExam(exam)}
-                              className="px-2.5 py-1 font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-md cursor-pointer"
+                              onClick={() => {
+                                setActiveExamId(exam.id);
+                                setExamTitle(exam.title);
+                                setQuestions(exam.questions);
+                                setSelectedAnswers({});
+                                setShowExamResults(false);
+                                setEditingActiveExam(false);
+                                setExamGrounding(null);
+                              }}
+                              className={`px-2.5 py-1 font-medium rounded-md cursor-pointer ${
+                                isActive
+                                  ? 'bg-[#0F2D52] text-white'
+                                  : 'border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900'
+                              }`}
                             >
-                              {updatingExamId === exam.id ? 'Publishing...' : 'Publish'}
+                              {language === 'am' ? 'ክፈት' : 'Open'}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setExamTitle(exam.title);
-                              setQuestions(exam.questions);
-                              setSelectedAnswers({});
-                              setShowExamResults(false);
-                            }}
-                            className="px-2.5 py-1 font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-md cursor-pointer"
-                          >
-                            {language === 'am' ? 'ክፈት' : 'Open'}
-                          </button>
+                            {canManageMaterials && onDeleteExamination && (
+                              <button
+                                type="button"
+                                disabled={updatingExamId === exam.id}
+                                onClick={() => handleDeleteSavedExam(exam)}
+                                aria-label={`Delete ${exam.title}`}
+                                className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                         </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {examGrounding && examGrounding.passages.length > 0 && (
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      {t.groundedEvidenceHeading}
+                    </span>
+                    <span className="text-[#0D9488] font-medium">
+                      {examGrounding.retrievalMode === 'semantic-hybrid'
+                        ? 'Semantic + Lexical Hybrid (gemini-embedding-2)'
+                        : 'Bilingual Lexical Match'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {examGrounding.passages.slice(0, 2).map((p) => (
+                      <div
+                        key={p.chunkId}
+                        className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs space-y-1"
+                      >
+                        <div className="font-medium text-slate-900 dark:text-white truncate">
+                          {p.title} · p.{p.pageNumber}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                          {p.excerpt}
+                        </p>
                       </div>
                     ))}
                   </div>
@@ -1469,31 +1892,66 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
               {questions.length === 0 ? (
                 <div className="p-10 text-center border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-500">
                   <BookOpen className="w-8 h-8 mx-auto mb-2 text-slate-400" />
-                  Select a topic and click "{t.generateExam}" to create grounded practice questions.
+                  Select a saved examination above or click "{t.generateExam}" to create grounded practice questions.
                 </div>
               ) : (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h3 className="font-display text-lg font-semibold">{examTitle}</h3>
+                    <div>
+                      <h3 className="font-display text-lg font-semibold">{examTitle}</h3>
+                      {activeSavedExam && (
+                        <div className="text-xs text-slate-500 font-mono-tabular">
+                          {activeSavedExam.difficulty} · {activeSavedExam.status.toUpperCase()}
+                        </div>
+                      )}
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {canManageMaterials && isAuthenticated && (
+                      {canManageMaterials && (
                         <>
                           <button
                             type="button"
-                            disabled={savingExam}
-                            onClick={() => handleSaveGeneratedExam('draft')}
-                            className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg transition-colors cursor-pointer"
+                            onClick={() =>
+                              editingActiveExam ? setEditingActiveExam(false) : openModalQuestionEditor()
+                            }
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg transition-colors cursor-pointer"
                           >
-                            {language === 'am' ? 'እንደ ረቂቅ አስቀምጥ' : 'Save Draft'}
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>
+                              {editingActiveExam
+                                ? language === 'am'
+                                  ? 'ዝጋ'
+                                  : 'Cancel Edit'
+                                : t.editQuestionsAction}
+                            </span>
                           </button>
-                          <button
-                            type="button"
-                            disabled={savingExam}
-                            onClick={() => handleSaveGeneratedExam('published')}
-                            className="px-3 py-1.5 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
-                          >
-                            {language === 'am' ? 'አስቀምጥና አሳትም' : 'Save & Publish'}
-                          </button>
+                          {!activeSavedExam && onCreateExamination && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={savingExam}
+                                onClick={() => handleSaveGeneratedExam('draft')}
+                                className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg transition-colors cursor-pointer"
+                              >
+                                {language === 'am' ? 'እንደ ረቂቅ አስቀምጥ' : 'Save Draft'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingExam}
+                                onClick={() => handleSaveGeneratedExam('approved')}
+                                className="px-3 py-1.5 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer"
+                              >
+                                {language === 'am' ? 'አስቀምጥና አጽድቅ' : 'Save & Approve'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingExam}
+                                onClick={() => handleSaveGeneratedExam('published')}
+                                className="px-3 py-1.5 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
+                              >
+                                {language === 'am' ? 'አስቀምጥና አሳትም' : 'Save & Publish'}
+                              </button>
+                            </>
+                          )}
                         </>
                       )}
                       {showExamResults && (
@@ -1503,60 +1961,184 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                       )}
                     </div>
                   </div>
-                  {questions.map((q, idx) => (
-                    <div
-                      key={q.id}
-                      className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950"
-                    >
-                      <p className="text-sm font-medium mb-3">
-                        <span className="font-mono-tabular text-slate-500 mr-2">{idx + 1}.</span>
-                        {q.prompt}
-                      </p>
-                      <div className="space-y-2">
-                        {q.options.map((opt) => {
-                          const selected = selectedAnswers[q.id] === opt;
-                          const isCorrect = q.correctAnswer === opt;
-                          return (
-                            <button
-                              key={opt}
-                              type="button"
-                              onClick={() =>
-                                setSelectedAnswers((prev) => ({ ...prev, [q.id]: opt }))
-                              }
-                              className={`w-full text-left px-3.5 py-2 text-sm rounded-lg border transition-colors cursor-pointer ${
-                                showExamResults
-                                  ? isCorrect
-                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 text-emerald-900 dark:text-emerald-200'
-                                    : selected
-                                      ? 'bg-red-50 dark:bg-red-950/40 border-red-400 text-red-900 dark:text-red-200'
-                                      : 'border-slate-200 dark:border-slate-800'
-                                  : selected
-                                    ? 'bg-slate-100 dark:bg-slate-800 border-[#0F2D52] dark:border-[#0D9488]'
-                                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900'
-                              }`}
-                            >
-                              {opt}
-                            </button>
-                          );
-                        })}
+
+                  {editingActiveExam && canManageMaterials ? (
+                    <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-4">
+                      <div>
+                        <label htmlFor="modal-edit-exam-title" className="block text-xs font-medium mb-1">
+                          {language === 'am' ? 'የፈተና ርዕስ' : 'Examination Title'}
+                        </label>
+                        <input
+                          id="modal-edit-exam-title"
+                          type="text"
+                          value={editDraftTitle}
+                          onChange={(e) => setEditDraftTitle(e.target.value)}
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        />
                       </div>
-                      {showExamResults && (
-                        <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" />
-                          <span>{q.explanation}</span>
+
+                      {editDraftQuestions.map((q, qIdx) => (
+                        <div
+                          key={q.id}
+                          className="p-4 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5"
+                        >
+                          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            Question {qIdx + 1}
+                          </div>
+                          <input
+                            type="text"
+                            aria-label={`Edit question ${qIdx + 1} prompt`}
+                            value={q.prompt}
+                            onChange={(e) =>
+                              setEditDraftQuestions((prev) =>
+                                prev.map((item, idx) =>
+                                  idx === qIdx ? { ...item, prompt: e.target.value } : item,
+                                ),
+                              )
+                            }
+                            className="w-full px-3 py-1.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {q.options.map((opt, optIdx) => (
+                              <input
+                                key={optIdx}
+                                type="text"
+                                aria-label={`Question ${qIdx + 1} option ${optIdx + 1}`}
+                                value={opt}
+                                onChange={(e) =>
+                                  setEditDraftQuestions((prev) =>
+                                    prev.map((item, idx) => {
+                                      if (idx !== qIdx) return item;
+                                      const prevOpt = item.options[optIdx];
+                                      const nextOpts = item.options.map((o, i) =>
+                                        i === optIdx ? e.target.value : o,
+                                      );
+                                      const nextCorrect =
+                                        item.correctAnswer === prevOpt ? e.target.value : item.correctAnswer;
+                                      return { ...item, options: nextOpts, correctAnswer: nextCorrect };
+                                    }),
+                                  )
+                                }
+                                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                              />
+                            ))}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <select
+                              aria-label={`Question ${qIdx + 1} correct answer`}
+                              value={q.correctAnswer}
+                              onChange={(e) =>
+                                setEditDraftQuestions((prev) =>
+                                  prev.map((item, idx) =>
+                                    idx === qIdx ? { ...item, correctAnswer: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                            >
+                              {q.options
+                                .map((o) => o.trim())
+                                .filter(Boolean)
+                                .map((optVal, i) => (
+                                  <option key={i} value={optVal}>
+                                    {optVal}
+                                  </option>
+                                ))}
+                            </select>
+                            <input
+                              type="text"
+                              aria-label={`Question ${qIdx + 1} explanation`}
+                              value={q.explanation}
+                              onChange={(e) =>
+                                setEditDraftQuestions((prev) =>
+                                  prev.map((item, idx) =>
+                                    idx === qIdx ? { ...item, explanation: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                            />
+                          </div>
                         </div>
-                      )}
+                      ))}
+
+                      {editDraftError && <p className="text-xs text-red-600">{editDraftError}</p>}
+
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingActiveExam(false)}
+                          className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+                        >
+                          {language === 'am' ? 'ተወው' : 'Cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveModalExamEdits}
+                          className="px-4 py-1.5 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg cursor-pointer"
+                        >
+                          {t.saveExamEditsAction}
+                        </button>
+                      </div>
                     </div>
-                  ))}
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={handleCheckExamAnswers}
-                      className="px-5 py-2.5 text-sm font-medium bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      Check Answers
-                    </button>
-                  </div>
+                  ) : (
+                    <>
+                      {questions.map((q, idx) => (
+                        <div
+                          key={q.id}
+                          className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950"
+                        >
+                          <p className="text-sm font-medium mb-3">
+                            <span className="font-mono-tabular text-slate-500 mr-2">{idx + 1}.</span>
+                            {q.prompt}
+                          </p>
+                          <div className="space-y-2">
+                            {q.options.map((opt) => {
+                              const selected = selectedAnswers[q.id] === opt;
+                              const isCorrect = q.correctAnswer === opt;
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedAnswers((prev) => ({ ...prev, [q.id]: opt }))
+                                  }
+                                  className={`w-full text-left px-3.5 py-2 text-sm rounded-lg border transition-colors cursor-pointer ${
+                                    showExamResults
+                                      ? isCorrect
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 text-emerald-900 dark:text-emerald-200'
+                                        : selected
+                                          ? 'bg-red-50 dark:bg-red-950/40 border-red-400 text-red-900 dark:text-red-200'
+                                          : 'border-slate-200 dark:border-slate-800'
+                                      : selected
+                                        ? 'bg-slate-100 dark:bg-slate-800 border-[#0F2D52] dark:border-[#0D9488]'
+                                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900'
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {showExamResults && (
+                            <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
+                              <CheckCircle2 className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" />
+                              <span>{q.explanation}</span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={handleCheckExamAnswers}
+                          className="px-5 py-2.5 text-sm font-medium bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer"
+                        >
+                          Check Answers
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>

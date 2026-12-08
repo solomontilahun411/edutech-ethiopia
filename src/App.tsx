@@ -9,6 +9,7 @@ import {
   createNotificationRecord,
   createUniversityRecord,
   deleteDepartmentRecord,
+  deleteExaminationRecord,
   deleteMaterialRecord,
   enrollStudentInCourse,
   ensureUserProfile,
@@ -18,6 +19,7 @@ import {
   listAuditLogsForSuperAdmin,
   listCourses,
   listDepartments,
+  listExaminationsForUser,
   listLearningProgressForUser,
   listMaterialsForUser,
   listStudentEnrollments,
@@ -26,8 +28,10 @@ import {
   listUserNotifications,
   listUsersForAdmin,
   markNotificationRead,
+  saveCourseExamination,
   seedEthiopianCatalogToFirestore,
   submitAssignmentWork,
+  updateExaminationRecord,
   updateOwnAcademicProfile,
   updateUserRoleByAdmin,
 } from './lib/firestoreService';
@@ -38,6 +42,7 @@ import {
   SEED_ASSIGNMENTS,
   SEED_COURSES,
   SEED_DEPARTMENTS,
+  SEED_EXAMINATIONS,
   SEED_LEARNING_PROGRESS,
   SEED_MATERIALS,
   SEED_NOTIFICATIONS,
@@ -52,6 +57,7 @@ import type {
   Course,
   Department,
   Enrollment,
+  Examination,
   LanguageCode,
   LearningMaterial,
   LearningProgress,
@@ -99,6 +105,7 @@ export default function App() {
   const [assignments, setAssignments] = useState<Assignment[]>(SEED_ASSIGNMENTS);
   const [submissions, setSubmissions] = useState<Submission[]>(SEED_SUBMISSIONS);
   const [learningProgress, setLearningProgress] = useState<LearningProgress[]>(SEED_LEARNING_PROGRESS);
+  const [examinations, setExaminations] = useState<Examination[]>(SEED_EXAMINATIONS);
   const [notifications, setNotifications] = useState<NotificationRecord[]>(SEED_NOTIFICATIONS);
   const [aiUsage, setAiUsage] = useState<AiUsageRecord[]>(SEED_AI_USAGE);
   const [usersList, setUsersList] = useState<UserProfile[]>([PREVIEW_USER]);
@@ -107,6 +114,7 @@ export default function App() {
   const [requestedWorkspaceTab, setRequestedWorkspaceTab] = useState<WorkspaceTab | undefined>(undefined);
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
   const [selectedCourseTab, setSelectedCourseTab] = useState<'tutor' | 'materials' | 'exam' | 'assignments'>('tutor');
+  const [selectedExamId, setSelectedExamId] = useState<string | undefined>(undefined);
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const showToast = useCallback((text: string, kind: 'success' | 'error' = 'success') => {
@@ -152,14 +160,16 @@ export default function App() {
       const activeCourseIds = enrollRows
         .filter((e) => e.status === 'active')
         .map((e) => e.courseId);
-      const [matRows, assignRows] = await Promise.all([
+      const [matRows, assignRows, examRows] = await Promise.all([
         listMaterialsForUser(profile, activeCourseIds),
         listAssignmentsForUser(profile, activeCourseIds).catch(() => [] as Assignment[]),
+        listExaminationsForUser(profile, activeCourseIds).catch(() => [] as Examination[]),
       ]);
       if (courseRows.length > 0 || matRows.length > 0) {
         setMaterials(matRows);
       }
       setAssignments(assignRows);
+      setExaminations(examRows);
 
       if (profile.role === 'admin' || profile.role === 'super_admin') {
         const users = await listUsersForAdmin(profile);
@@ -205,6 +215,7 @@ export default function App() {
         setAssignments(SEED_ASSIGNMENTS);
         setSubmissions(SEED_SUBMISSIONS);
         setLearningProgress(SEED_LEARNING_PROGRESS);
+        setExaminations(SEED_EXAMINATIONS);
         setNotifications(SEED_NOTIFICATIONS);
         setAiUsage(SEED_AI_USAGE);
         setUsersList([PREVIEW_USER]);
@@ -269,14 +280,16 @@ export default function App() {
             course.id,
           ]),
         );
-        const [refreshedMaterials, refreshedAssignments] = await Promise.all([
+        const [refreshedMaterials, refreshedAssignments, refreshedExams] = await Promise.all([
           listMaterialsForUser(userProfile, updatedEnrolledIds),
           listAssignmentsForUser(userProfile, updatedEnrolledIds).catch(() => assignments),
+          listExaminationsForUser(userProfile, updatedEnrolledIds).catch(() => examinations),
         ]);
         if (refreshedMaterials.length > 0) {
           setMaterials(refreshedMaterials);
         }
         setAssignments(refreshedAssignments);
+        setExaminations(refreshedExams);
         const notifId = await createNotificationRecord({
           recipientUid: userProfile.uid,
           universityId: course.universityId,
@@ -572,6 +585,108 @@ export default function App() {
     }
   }
 
+  async function handleCreateExamination(payload: {
+    courseId: string;
+    universityId: string;
+    title: string;
+    difficulty: Examination['difficulty'];
+    language: 'en' | 'am';
+    status: Examination['status'];
+    questions: Examination['questions'];
+  }): Promise<Examination> {
+    const nowIso = new Date().toISOString();
+    const id = firebaseUser
+      ? await saveCourseExamination(userProfile, payload)
+      : `exam_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const created: Examination = {
+      id,
+      courseId: payload.courseId,
+      universityId: payload.universityId,
+      title: payload.title.trim(),
+      difficulty: payload.difficulty,
+      language: payload.language,
+      status: payload.status,
+      createdByUid: userProfile.uid,
+      questions: payload.questions,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setExaminations((prev) => [created, ...prev]);
+
+    if (payload.status === 'published' && !firebaseUser) {
+      setNotifications((prev) => [
+        {
+          id: `notif_exam_${Date.now().toString(36)}`,
+          recipientUid: userProfile.uid,
+          universityId: payload.universityId,
+          title: `Examination Published · ${created.title}`,
+          body: `${created.questions.length} verified questions are now open for student practice.`,
+          type: 'exam',
+          isRead: false,
+          createdAt: nowIso,
+        },
+        ...prev,
+      ]);
+    }
+
+    const label =
+      payload.status === 'published'
+        ? `Published "${created.title}".`
+        : payload.status === 'approved'
+          ? `Approved "${created.title}".`
+          : `Saved draft "${created.title}".`;
+    showToast(firebaseUser ? label : `${label} (Preview)`);
+    return created;
+  }
+
+  async function handleUpdateExamination(
+    examId: string,
+    updates: {
+      title?: string;
+      difficulty?: Examination['difficulty'];
+      language?: 'en' | 'am';
+      status?: Examination['status'];
+      questions?: Examination['questions'];
+    },
+  ) {
+    if (firebaseUser) {
+      await updateExaminationRecord(userProfile, examId, updates);
+    }
+    const nowIso = new Date().toISOString();
+    setExaminations((prev) =>
+      prev.map((exam) =>
+        exam.id === examId
+          ? {
+              ...exam,
+              ...(typeof updates.title === 'string' ? { title: updates.title.trim() } : {}),
+              ...(updates.difficulty ? { difficulty: updates.difficulty } : {}),
+              ...(updates.language ? { language: updates.language } : {}),
+              ...(updates.status ? { status: updates.status } : {}),
+              ...(Array.isArray(updates.questions) ? { questions: updates.questions } : {}),
+              updatedAt: nowIso,
+            }
+          : exam,
+      ),
+    );
+    const statusText = updates.status
+      ? updates.status === 'published'
+        ? 'Published examination to enrolled students.'
+        : updates.status === 'approved'
+          ? 'Approved draft for publication.'
+          : 'Returned examination to draft.'
+      : 'Saved examination question edits.';
+    showToast(firebaseUser ? statusText : `${statusText} (Preview)`);
+  }
+
+  async function handleDeleteExamination(examId: string) {
+    if (firebaseUser) {
+      await deleteExaminationRecord(userProfile, examId);
+    }
+    setExaminations((prev) => prev.filter((exam) => exam.id !== examId));
+    showToast(firebaseUser ? 'Examination removed.' : 'Examination removed (Preview).');
+  }
+
   async function handleMarkNotificationRead(notificationId: string) {
     setNotifications((prev) =>
       prev.map((n) => (n.id === notificationId ? { ...n, isRead: true } : n)),
@@ -671,6 +786,7 @@ export default function App() {
             onSignIn={handleSignIn}
             onEnterWorkspace={() => setActiveScreen('workspace')}
             onOpenCourse={(course) => {
+              setSelectedExamId(undefined);
               setSelectedCourseTab('tutor');
               setSelectedCourse(course);
             }}
@@ -691,6 +807,7 @@ export default function App() {
             enrollments={enrollments}
             assignments={assignments}
             submissions={submissions}
+            examinations={examinations}
             learningProgress={learningProgress}
             notifications={notifications}
             aiUsage={aiUsage}
@@ -711,8 +828,16 @@ export default function App() {
             onCreateCourse={handleCreateCourse}
             onEnrollCourse={handleEnrollCourse}
             onUpdateUserRole={handleUpdateUserRole}
+            onUpdateExamination={handleUpdateExamination}
+            onDeleteExamination={handleDeleteExamination}
             onOpenCourse={(course, tab = 'tutor') => {
+              setSelectedExamId(undefined);
               setSelectedCourseTab(tab);
+              setSelectedCourse(course);
+            }}
+            onOpenExam={(course, examId) => {
+              setSelectedExamId(examId);
+              setSelectedCourseTab('exam');
               setSelectedCourse(course);
             }}
             onMarkNotificationRead={handleMarkNotificationRead}
@@ -736,10 +861,12 @@ export default function App() {
             materials={materials}
             assignments={assignments}
             submissions={submissions}
+            examinations={examinations}
             language={language}
             isAuthenticated={Boolean(firebaseUser)}
             isEnrolled={enrolledCourseIds.has(selectedCourse.id)}
             initialTab={selectedCourseTab}
+            initialExamId={selectedExamId}
             canManageMaterials={canManageMaterials}
             canDeleteAllMaterials={canDeleteAllMaterials}
             currentUserUid={userProfile.uid}
@@ -751,8 +878,14 @@ export default function App() {
             onCreateAssignment={handleCreateAssignment}
             onSubmitAssignment={handleSubmitAssignment}
             onGradeSubmission={handleGradeSubmission}
+            onCreateExamination={handleCreateExamination}
+            onUpdateExamination={handleUpdateExamination}
+            onDeleteExamination={handleDeleteExamination}
             onEnroll={handleEnrollCourse}
-            onClose={() => setSelectedCourse(null)}
+            onClose={() => {
+              setSelectedCourse(null);
+              setSelectedExamId(undefined);
+            }}
           />
         )}
 
