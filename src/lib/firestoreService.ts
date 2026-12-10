@@ -660,7 +660,7 @@ export async function saveCourseExamination(
     universityId: string;
     title: string;
     difficulty: Examination['difficulty'];
-    language: 'en' | 'am';
+    language: LanguageCode;
     status?: Examination['status'];
     questions: Examination['questions'];
   },
@@ -794,7 +794,7 @@ export async function updateExaminationRecord(
   updates: {
     title?: string;
     difficulty?: Examination['difficulty'];
-    language?: 'en' | 'am';
+    language?: LanguageCode;
     status?: Examination['status'];
     questions?: Examination['questions'];
   },

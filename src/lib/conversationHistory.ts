@@ -1,4 +1,5 @@
 import type { Conversation, LanguageCode, TutorMessage } from '../types/academic';
+import { getLocaleTag, pickLocalized } from './i18n';
 import type { KeyValueStorage } from './offlineStudyPacks';
 
 export interface LocalConversationThread {
@@ -61,9 +62,12 @@ export function deriveConversationTitle(
 ): string {
   const cleaned = firstPrompt.replace(/\s+/g, ' ').trim();
   if (!cleaned) {
-    return language === 'am'
-      ? `${courseCode} የጥናት ክፍለ ጊዜ`
-      : `${courseCode} Study Session`;
+    return pickLocalized(language, {
+      en: `${courseCode} Study Session`,
+      am: `${courseCode} የጥናት ክፍለ ጊዜ`,
+      om: `Qorannoo ${courseCode}`,
+      ti: `መጽናዕቲ ${courseCode}`,
+    });
   }
   if (cleaned.length <= 68) {
     return cleaned;
@@ -75,8 +79,13 @@ export function isGenericConversationTitle(title: string, courseCode: string): b
   const normalized = title.trim().toLowerCase();
   if (!normalized) return true;
   if (normalized === 'course ai tutor' || normalized === 'new study session') return true;
-  if (normalized === 'አዲስ የጥናት ክፍለ ጊዜ') return true;
-  if (normalized.startsWith(`${courseCode.toLowerCase()}:`) || normalized.startsWith(`${courseCode.toLowerCase()} study session`)) {
+  if (normalized === 'አዲስ የጥናት ክፍለ ጊዜ' || normalized === 'ሓድሽ ዕላል' || normalized === 'haasa’a haaraa') return true;
+  if (
+    normalized.startsWith(`${courseCode.toLowerCase()}:`) ||
+    normalized.startsWith(`${courseCode.toLowerCase()} study session`) ||
+    normalized.startsWith(`qorannoo ${courseCode.toLowerCase()}`) ||
+    normalized.startsWith(`መጽናዕቲ ${courseCode.toLowerCase()}`)
+  ) {
     return true;
   }
   if (normalized.startsWith(`${courseCode.toLowerCase()} የጥናት`)) {
@@ -99,10 +108,15 @@ export function sortConversationsNewestFirst<
 export function formatConversationTimestamp(raw: unknown, language: LanguageCode): string {
   const ms = extractTimestampMs(raw);
   if (!ms) {
-    return language === 'am' ? 'አሁን' : 'Just now';
+    return pickLocalized(language, {
+      en: 'Just now',
+      am: 'አሁን',
+      om: 'Amma',
+      ti: 'ሕጂ',
+    });
   }
   try {
-    return new Date(ms).toLocaleDateString(language === 'am' ? 'am-ET' : 'en-US', {
+    return new Date(ms).toLocaleDateString(getLocaleTag(language), {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -135,9 +149,12 @@ export function exportConversationMarkdown(params: {
   for (const msg of targetMessages) {
     const speaker =
       msg.sender === 'user'
-        ? params.language === 'am'
-          ? 'ተማሪ'
-          : 'Student'
+        ? pickLocalized(params.language, {
+            en: 'Student',
+            am: 'ተማሪ',
+            om: 'Barataa',
+            ti: 'ተምሃራይ',
+          })
         : msg.agentUsed || 'AI Tutor Agent';
     lines.push(`### ${speaker}`);
     if (msg.evaluationStatus && msg.sender === 'assistant') {

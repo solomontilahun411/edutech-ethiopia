@@ -1,5 +1,6 @@
-import type { ExamQuestion } from '../types/academic';
+import type { ExamQuestion, LanguageCode } from '../types/academic';
 import { extractBilingualKeywords } from './chunking';
+import { pickLocalized } from './i18n';
 import type { KeyValueStorage } from './offlineStudyPacks';
 
 export type NormalizedQuestionType = 'mcq' | 'true_false' | 'short_answer';
@@ -108,7 +109,7 @@ export function formatCountdownSeconds(totalSeconds: number): string {
 export function scoreObjectiveQuestions(
   questions: ExamQuestion[],
   answers: Record<string, string>,
-  language: 'en' | 'am' = 'en',
+  language: LanguageCode = 'en',
 ): {
   results: ExamQuestionGrade[];
   hasShortAnswer: boolean;
@@ -140,12 +141,18 @@ export function scoreObjectiveQuestions(
     const feedback = q.explanation
       ? q.explanation
       : isCorrect
-        ? language === 'am'
-          ? 'ትክክለኛ መልስ።'
-          : 'Correct response.'
-        : language === 'am'
-          ? `ትክክለኛው መልስ "${q.correctAnswer}" ነው።`
-          : `Expected answer: ${q.correctAnswer}`;
+        ? pickLocalized(language, {
+            en: 'Correct response.',
+            am: 'ትክክለኛ መልስ።',
+            om: 'Deebii sirrii.',
+            ti: 'ቅኑዕ መልሲ።',
+          })
+        : pickLocalized(language, {
+            en: `Expected answer: ${q.correctAnswer}`,
+            am: `ትክክለኛው መልስ "${q.correctAnswer}" ነው።`,
+            om: `Deebiin sirriin "${q.correctAnswer}" dha.`,
+            ti: `ቅኑዕ መልሲ "${q.correctAnswer}" እዩ።`,
+          });
 
     return {
       questionId: q.id,
@@ -170,10 +177,10 @@ export function gradeExamLocally(params: {
   questions: ExamQuestion[];
   answers: Record<string, string>;
   elapsedSeconds: number;
-  language?: 'en' | 'am';
+  language?: LanguageCode;
   gradedAt?: string;
 }): { report: GradedExamReport; hasShortAnswer: boolean } {
-  const lang = params.language === 'am' ? 'am' : 'en';
+  const lang: LanguageCode = params.language || 'en';
   const { results, hasShortAnswer } = scoreObjectiveQuestions(params.questions, params.answers, lang);
 
   const enrichedResults = results.map((item, idx) => {
@@ -185,10 +192,12 @@ export function gradeExamLocally(params: {
         ...item,
         score: 0,
         isCorrect: false,
-        feedback:
-          lang === 'am'
-            ? 'ምንም መልስ አልተጻፈም። ዋናውን ጽንሰ-ሀሳብ በአጭሩ ያብራሩ።'
-            : 'No response submitted. Briefly explain the core concept and reference key terms.',
+        feedback: pickLocalized(lang, {
+          en: 'No response submitted. Briefly explain the core concept and reference key terms.',
+          am: 'ምንም መልስ አልተጻፈም። ዋናውን ጽንሰ-ሀሳብ በአጭሩ ያብራሩ።',
+          om: 'Deebiin hin kennamne. Yaad-rimee ijoo gabaabinaan ibsi.',
+          ti: 'መልሲ ኣይተዋህበን። ነቲ ቀንዲ ሓሳብ ብሓጺሩ ኣብርህ።',
+        }),
         gradedBy: 'offline-heuristic' as const,
       };
     }
@@ -204,10 +213,12 @@ export function gradeExamLocally(params: {
       ...item,
       score: clampedScore,
       isCorrect: passed,
-      feedback:
-        lang === 'am'
-          ? `ከመስመር ውጭ ግምገማ (${Math.round(clampedScore * 100)}%)፡ ${q.explanation || q.correctAnswer}`
-          : `Offline keyword rubric (${Math.round(clampedScore * 100)}%): ${q.explanation || q.correctAnswer}`,
+      feedback: pickLocalized(lang, {
+        en: `Offline keyword rubric (${Math.round(clampedScore * 100)}%): ${q.explanation || q.correctAnswer}`,
+        am: `ከመስመር ውጭ ግምገማ (${Math.round(clampedScore * 100)}%)፡ ${q.explanation || q.correctAnswer}`,
+        om: `Madaallii toora ala (${Math.round(clampedScore * 100)}%): ${q.explanation || q.correctAnswer}`,
+        ti: `ግምገማ ብዘይ ኢንተርኔት (${Math.round(clampedScore * 100)}%)፡ ${q.explanation || q.correctAnswer}`,
+      }),
       gradedBy: 'offline-heuristic' as const,
     };
   });
@@ -220,16 +231,25 @@ export function gradeExamLocally(params: {
 
   const overallFeedback =
     percentage >= 80
-      ? lang === 'am'
-        ? 'እጅግ በጣም ጥሩ ውጤት! የኮርሱን ዋና ዋና ጽንሰ-ሀሳቦች በሚገባ ተረድተዋል።'
-        : 'Strong mastery! You demonstrated solid command of the core course concepts.'
+      ? pickLocalized(lang, {
+          en: 'Strong mastery! You demonstrated solid command of the core course concepts.',
+          am: 'እጅግ በጣም ጥሩ ውጤት! የኮርሱን ዋና ዋና ጽንሰ-ሀሳቦች በሚገባ ተረድተዋል።',
+          om: 'Bu’aa baay’ee gaarii! Yaad-rimeewwan ijoo koorsii kanaa sirriitti hubatteetta.',
+          ti: 'ኣዝዩ ጽቡቕ ውጽኢት! ቀንዲ ሓሳባት እዚ ኮርስ ብግቡእ ተረዲእካ።',
+        })
       : percentage >= 55
-        ? lang === 'am'
-          ? 'ጥሩ ጅምር ነው። የሳቱዋቸውን ጥያቄዎች ማብራሪያ ከኮርሱ ሰነዶች ጋር ይከልሱ።'
-          : 'Good progress. Review the explanations for missed items against your lecture notes.'
-        : lang === 'am'
-          ? 'ተጨማሪ ክለሳ ያስፈልጋል። AI አስጠኚውን በመጠቀም ዋና ዋና ነጥቦችን ይጠይቁ።'
-          : 'Needs further review. Use the course AI Tutor to walk through the missed concepts step by step.';
+        ? pickLocalized(lang, {
+            en: 'Good progress. Review the explanations for missed items against your lecture notes.',
+            am: 'ጥሩ ጅምር ነው። የሳቱዋቸውን ጥያቄዎች ማብራሪያ ከኮርሱ ሰነዶች ጋር ይከልሱ።',
+            om: 'Guddina gaarii. Ibsa gaaffiiwwan dogoggortee barreeffama koorsii waliin irra deebi’i.',
+            ti: 'ጽቡቕ ጅማሮ። መግለጺታት ዝተጋገኻዮም ሕቶታት ምስ ሰነዳት ኮርስካ ከልስ።',
+          })
+        : pickLocalized(lang, {
+            en: 'Needs further review. Use the course AI Tutor to walk through the missed concepts step by step.',
+            am: 'ተጨማሪ ክለሳ ያስፈልጋል። AI አስጠኚውን በመጠቀም ዋና ዋና ነጥቦችን ይጠይቁ።',
+            om: 'Irra deebii dabalataa barbaachisa. Barsiisaa AI fayyadamuun qabxiiwwan ijoo gaafadhu.',
+            ti: 'ተወሳኺ ክልሰ የድሊ። AI መምህር ተጠቒምካ ቀንዲ ነጥብታት ሕተት።',
+          });
 
   return {
     hasShortAnswer,
