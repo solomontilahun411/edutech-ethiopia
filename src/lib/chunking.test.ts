@@ -146,3 +146,25 @@ test('cosineSimilarity and hybridRankMaterialChunks prioritize semantically matc
   assert.ok(ranked[0].semanticScore > 0.95);
   assert.ok(ranked.every((r) => r.chunk.courseId === 'course_aau'));
 });
+
+test('splitMaterialIntoChunks resolves explicit [Slide N] and [Page N] markers accurately', () => {
+  const slide1 = `[Slide 1]\n${'Introduction to relational algebra and schema design. '.repeat(8)}`;
+  const slide3 = `[Slide 3]\n${'Boyce-Codd Normal Form decomposition and lossless join properties. '.repeat(8)}`;
+  const chunks = splitMaterialIntoChunks(
+    {
+      id: 'mat_slides_1',
+      courseId: 'course_db',
+      universityId: 'univ_aau',
+      contentText: `${slide1}\n\n${slide3}`,
+      pageCount: 5,
+      authorUid: 'tea_1',
+    },
+    { chunkSize: 380, overlap: 40 },
+  );
+
+  assert.ok(chunks.length >= 2);
+  assert.equal(chunks[0].pageNumber, 1);
+  const bcnfChunk = chunks.find((c) => c.content.includes('Boyce-Codd'));
+  assert.ok(bcnfChunk);
+  assert.equal(bcnfChunk.pageNumber, 3);
+});
