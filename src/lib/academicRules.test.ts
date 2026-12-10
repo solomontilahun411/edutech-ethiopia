@@ -5,6 +5,7 @@ import {
   canManageInstitutions,
   canViewAuditLogs,
   filterCourses,
+  filterDepartments,
   formatEnrollmentId,
   normalizeUniversityCode,
   retrieveRelevantMaterials,
@@ -12,7 +13,7 @@ import {
   validateDepartmentInput,
   validateUniversityInput,
 } from './academicRules';
-import type { Course, LearningMaterial } from '../types/academic';
+import type { Course, Department, LearningMaterial } from '../types/academic';
 
 test('normalizeUniversityCode enforces uppercase alphanumeric format', () => {
   assert.equal(normalizeUniversityCode(' aau-main 01 '), 'AAU-MAIN_01');
@@ -62,7 +63,38 @@ test('RBAC permission helpers enforce role boundaries', () => {
   assert.equal(canViewAuditLogs('super_admin'), true);
 });
 
-test('filterCourses supports English and Amharic Ge-ez script queries', () => {
+test('filterDepartments filters by college, university, and bilingual search', () => {
+  const departments: Department[] = [
+    {
+      id: 'd_cs',
+      universityId: 'univ_wu',
+      college: 'College of Informatics',
+      collegeAm: 'የኢንፎርማቲክስ ኮሌጅ',
+      name: 'Computer Science',
+      nameAm: 'ኮምፒውተር ሳይንስ',
+      code: 'COSC',
+      status: 'active',
+      createdBy: 'system',
+    },
+    {
+      id: 'd_bio',
+      universityId: 'univ_uog',
+      college: 'College of Natural & Computational Sciences',
+      collegeAm: 'የተፈጥሮ እና ኮምፒውቴሽናል ሳይንስ ኮሌጅ',
+      name: 'Biology',
+      nameAm: 'ባዮሎጂ',
+      code: 'BIOL',
+      status: 'active',
+      createdBy: 'system',
+    },
+  ];
+
+  assert.equal(filterDepartments({ departments, college: 'College of Informatics' }).length, 1);
+  assert.equal(filterDepartments({ departments, search: 'ባዮሎጂ' }).length, 1);
+  assert.equal(filterDepartments({ departments, universityId: 'univ_wu' }).length, 1);
+});
+
+test('filterCourses supports English, Amharic Ge-ez script, and college filtering', () => {
   const courses: Course[] = [
     {
       id: 'c1',
@@ -91,9 +123,21 @@ test('filterCourses supports English and Amharic Ge-ez script queries', () => {
       status: 'published',
     },
   ];
+  const deptCollegeMap = new Map<string, string>([
+    ['d_cs', 'College of Informatics'],
+    ['d_med', 'College of Medicine & Health Sciences'],
+  ]);
 
   assert.equal(filterCourses({ courses, search: 'አልጎሪዝም' }).length, 1);
   assert.equal(filterCourses({ courses, universityId: 'u_ju' }).length, 1);
+  assert.equal(
+    filterCourses({
+      courses,
+      college: 'College of Medicine & Health Sciences',
+      departmentCollegeMap: deptCollegeMap,
+    }).length,
+    1,
+  );
   assert.equal(formatEnrollmentId('uid-1', 'c1'), 'uid-1_c1');
 });
 

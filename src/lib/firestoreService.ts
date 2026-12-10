@@ -89,7 +89,7 @@ export async function updateOwnAcademicProfile(
 
 export async function listUniversities(): Promise<University[]> {
   try {
-    const q = query(collection(db, 'universities'), orderBy('name'), limit(50));
+    const q = query(collection(db, 'universities'), orderBy('name'), limit(100));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<University, 'id'>) }));
   } catch (error) {
@@ -99,7 +99,7 @@ export async function listUniversities(): Promise<University[]> {
 
 export async function listDepartments(): Promise<Department[]> {
   try {
-    const q = query(collection(db, 'departments'), orderBy('name'), limit(100));
+    const q = query(collection(db, 'departments'), orderBy('name'), limit(500));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Department, 'id'>) }));
   } catch (error) {
@@ -109,7 +109,7 @@ export async function listDepartments(): Promise<Department[]> {
 
 export async function listCourses(): Promise<Course[]> {
   try {
-    const q = query(collection(db, 'courses'), orderBy('code'), limit(100));
+    const q = query(collection(db, 'courses'), orderBy('code'), limit(200));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Course, 'id'>) }));
   } catch (error) {
@@ -119,7 +119,7 @@ export async function listCourses(): Promise<Course[]> {
 
 export async function listMaterials(): Promise<LearningMaterial[]> {
   try {
-    const q = query(collection(db, 'materials'), limit(100));
+    const q = query(collection(db, 'materials'), limit(200));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LearningMaterial, 'id'>) }));
   } catch (error) {
@@ -330,66 +330,89 @@ export async function deleteDepartmentRecord(actor: UserProfile, departmentId: s
 
 export async function seedEthiopianCatalogToFirestore(actor: UserProfile): Promise<void> {
   try {
-    const batch = writeBatch(db);
+    const ops: { ref: ReturnType<typeof doc>; data: Record<string, unknown> }[] = [];
+
     for (const u of SEED_UNIVERSITIES) {
-      batch.set(doc(db, 'universities', u.id), {
-        name: u.name,
-        nameAm: u.nameAm || '',
-        code: u.code,
-        region: u.region,
-        city: u.city,
-        website: u.website || '',
-        status: u.status,
-        createdBy: actor.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      ops.push({
+        ref: doc(db, 'universities', u.id),
+        data: {
+          name: u.name,
+          nameAm: u.nameAm || '',
+          code: u.code,
+          region: u.region,
+          city: u.city,
+          website: u.website || '',
+          status: u.status,
+          createdBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
       });
     }
     for (const d of SEED_DEPARTMENTS) {
-      batch.set(doc(db, 'departments', d.id), {
-        universityId: d.universityId,
-        name: d.name,
-        nameAm: d.nameAm || '',
-        code: d.code,
-        headName: d.headName || '',
-        status: d.status,
-        createdBy: actor.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      ops.push({
+        ref: doc(db, 'departments', d.id),
+        data: {
+          universityId: d.universityId,
+          college: d.college || '',
+          collegeAm: d.collegeAm || '',
+          name: d.name,
+          nameAm: d.nameAm || '',
+          code: d.code,
+          headName: d.headName || '',
+          status: d.status,
+          createdBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
       });
     }
     for (const c of SEED_COURSES) {
-      batch.set(doc(db, 'courses', c.id), {
-        universityId: c.universityId,
-        departmentId: c.departmentId,
-        code: c.code,
-        title: c.title,
-        titleAm: c.titleAm || '',
-        description: c.description || '',
-        descriptionAm: c.descriptionAm || '',
-        credits: c.credits,
-        semester: c.semester,
-        instructorUid: actor.uid,
-        instructorName: c.instructorName,
-        status: c.status,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      ops.push({
+        ref: doc(db, 'courses', c.id),
+        data: {
+          universityId: c.universityId,
+          departmentId: c.departmentId,
+          code: c.code,
+          title: c.title,
+          titleAm: c.titleAm || '',
+          description: c.description || '',
+          descriptionAm: c.descriptionAm || '',
+          credits: c.credits,
+          semester: c.semester,
+          instructorUid: actor.uid,
+          instructorName: c.instructorName,
+          status: c.status,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
       });
     }
     for (const m of SEED_MATERIALS) {
-      batch.set(doc(db, 'materials', m.id), {
-        courseId: m.courseId,
-        universityId: m.universityId,
-        title: m.title,
-        titleAm: m.titleAm || '',
-        type: m.type,
-        contentText: m.contentText,
-        pageCount: m.pageCount,
-        authorUid: actor.uid,
-        createdAt: serverTimestamp(),
+      ops.push({
+        ref: doc(db, 'materials', m.id),
+        data: {
+          courseId: m.courseId,
+          universityId: m.universityId,
+          title: m.title,
+          titleAm: m.titleAm || '',
+          type: m.type,
+          contentText: m.contentText,
+          pageCount: m.pageCount,
+          authorUid: actor.uid,
+          createdAt: serverTimestamp(),
+        },
       });
     }
-    await batch.commit();
+
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + 400)) {
+        batch.set(op.ref, op.data);
+      }
+      await batch.commit();
+    }
+
     await recordAuditLog({
       actorUid: actor.uid,
       actorEmail: actor.email,
@@ -397,7 +420,7 @@ export async function seedEthiopianCatalogToFirestore(actor: UserProfile): Promi
       action: 'SEED_ETHIOPIAN_CATALOG',
       targetType: 'platform',
       targetId: 'catalog',
-      details: 'Seeded 5 Ethiopian universities, 5 departments, 5 courses, and 4 grounded materials.',
+      details: `Seeded ${SEED_UNIVERSITIES.length} Ethiopian universities, ${SEED_DEPARTMENTS.length} departments, ${SEED_COURSES.length} courses, and ${SEED_MATERIALS.length} grounded materials.`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'seed_catalog');

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowRight, BookOpen, Building2, Globe, GraduationCap, Moon, Search, ShieldCheck, Sun } from 'lucide-react';
 import type { Course, Department, LanguageCode, University } from '../types/academic';
 import { getCopy, LANGUAGES } from '../lib/i18n';
-import { filterCourses } from '../lib/academicRules';
+import { ETHIOPIAN_COLLEGES, filterCourses, filterDepartments } from '../lib/academicRules';
 
 interface LandingViewProps {
   language: LanguageCode;
@@ -82,15 +82,93 @@ export const LandingView: React.FC<LandingViewProps> = ({
 }) => {
   const t = getCopy(language);
   const [selectedUniv, setSelectedUniv] = useState<string>('all');
+  const [selectedCourseCollege, setSelectedCourseCollege] = useState<string>('all');
   const [selectedDept, setSelectedDept] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [univQuery, setUnivQuery] = useState<string>('');
+  const [univRegion, setUnivRegion] = useState<string>('all');
+  const [showAllUnivs, setShowAllUnivs] = useState<boolean>(false);
+  const [deptCollegeFilter, setDeptCollegeFilter] = useState<string>('all');
+  const [deptUnivFilter, setDeptUnivFilter] = useState<string>('all');
+  const [deptQuery, setDeptQuery] = useState<string>('');
+  const [showAllDepts, setShowAllDepts] = useState<boolean>(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [labImgFailed, setLabImgFailed] = useState(false);
 
+  const universityRegions = useMemo(
+    () => Array.from(new Set(universities.map((u) => u.region))).sort(),
+    [universities],
+  );
+
+  const filteredUniversities = useMemo(() => {
+    const q = univQuery.trim().toLowerCase();
+    return universities.filter((u) => {
+      if (univRegion !== 'all' && u.region !== univRegion) return false;
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        (u.nameAm || '').toLowerCase().includes(q) ||
+        u.code.toLowerCase().includes(q) ||
+        u.city.toLowerCase().includes(q) ||
+        u.region.toLowerCase().includes(q)
+      );
+    });
+  }, [universities, univQuery, univRegion]);
+
+  const displayedUniversities = useMemo(() => {
+    if (showAllUnivs || univQuery.trim() || univRegion !== 'all') {
+      return filteredUniversities;
+    }
+    return filteredUniversities.slice(0, 9);
+  }, [filteredUniversities, showAllUnivs, univQuery, univRegion]);
+
+  const availableColleges = useMemo(() => {
+    const map = new Map<string, { name: string; nameAm: string; count: number }>();
+    for (const c of ETHIOPIAN_COLLEGES) {
+      map.set(c.name, { name: c.name, nameAm: c.nameAm, count: 0 });
+    }
+    for (const d of departments) {
+      if (!d.college) continue;
+      const existing = map.get(d.college);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(d.college, { name: d.college, nameAm: d.collegeAm || d.college, count: 1 });
+      }
+    }
+    return Array.from(map.values()).filter((item) => item.count > 0);
+  }, [departments]);
+
+  const filteredDepartmentsList = useMemo(
+    () =>
+      filterDepartments({
+        departments,
+        universityId: deptUnivFilter,
+        college: deptCollegeFilter,
+        search: deptQuery,
+      }),
+    [departments, deptUnivFilter, deptCollegeFilter, deptQuery],
+  );
+
+  const displayedDepartments = useMemo(() => {
+    if (showAllDepts || deptQuery.trim() || deptUnivFilter !== 'all' || deptCollegeFilter !== 'all') {
+      return filteredDepartmentsList;
+    }
+    return filteredDepartmentsList.slice(0, 9);
+  }, [filteredDepartmentsList, showAllDepts, deptQuery, deptUnivFilter, deptCollegeFilter]);
+
+  const deptCollegeMap = useMemo(
+    () => new Map(departments.map((d) => [d.id, d.college || ''])),
+    [departments],
+  );
+
   const visibleDepartments = useMemo(() => {
-    if (selectedUniv === 'all') return departments;
-    return departments.filter((d) => d.universityId === selectedUniv);
-  }, [departments, selectedUniv]);
+    return departments.filter((d) => {
+      if (selectedUniv !== 'all' && d.universityId !== selectedUniv) return false;
+      if (selectedCourseCollege !== 'all' && (d.college || '') !== selectedCourseCollege) return false;
+      return true;
+    });
+  }, [departments, selectedUniv, selectedCourseCollege]);
 
   const filteredCourses = useMemo(
     () =>
@@ -98,9 +176,11 @@ export const LandingView: React.FC<LandingViewProps> = ({
         courses,
         universityId: selectedUniv,
         departmentId: selectedDept,
+        college: selectedCourseCollege,
+        departmentCollegeMap: deptCollegeMap,
         search: searchQuery,
       }),
-    [courses, selectedUniv, selectedDept, searchQuery],
+    [courses, selectedUniv, selectedDept, selectedCourseCollege, deptCollegeMap, searchQuery],
   );
 
   const univMap = useMemo(() => new Map(universities.map((u) => [u.id, u])), [universities]);
@@ -247,8 +327,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
       </section>
 
       {/* Ethiopian Universities Section */}
-      <section id="universities" className="max-w-7xl mx-auto px-6 py-12 border-t border-slate-200 dark:border-slate-800">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+      <section id="universities" className="scroll-mt-16 max-w-7xl mx-auto px-6 py-12 border-t border-slate-200 dark:border-slate-800">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
           <div>
             <h2 className="font-display text-2xl font-bold text-[#0F2D52] dark:text-white">
               {t.universitiesHeading}
@@ -266,8 +346,48 @@ export const LandingView: React.FC<LandingViewProps> = ({
           </button>
         </div>
 
+        {/* University Filter Bar */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mb-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <div className="md:col-span-8 relative">
+            <label htmlFor="landing-univ-search" className="sr-only">
+              Search Ethiopian universities
+            </label>
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <input
+              id="landing-univ-search"
+              type="text"
+              value={univQuery}
+              onChange={(e) => setUnivQuery(e.target.value)}
+              placeholder={
+                language === 'am'
+                  ? 'ዩኒቨርሲቲ ይፈልጉ (ወሎ፣ ጎንደር፣ ወልዲያ፣ AAU...)'
+                  : 'Search universities by name, code, or city (Wollo, Gondar, Woldia...)'
+              }
+              className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+            />
+          </div>
+          <div className="md:col-span-4">
+            <label htmlFor="landing-region-filter" className="sr-only">
+              Filter by region
+            </label>
+            <select
+              id="landing-region-filter"
+              value={univRegion}
+              onChange={(e) => setUnivRegion(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+            >
+              <option value="all">{language === 'am' ? 'ሁሉም ክልሎች' : 'All Regions'}</option>
+              {universityRegions.map((reg) => (
+                <option key={reg} value={reg}>
+                  {reg}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {universities.map((univ) => {
+          {displayedUniversities.map((univ) => {
             const deptCount = departments.filter((d) => d.universityId === univ.id).length;
             const courseCount = courses.filter((c) => c.universityId === univ.id).length;
             return (
@@ -302,6 +422,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                     type="button"
                     onClick={() => {
                       setSelectedUniv(univ.id);
+                      setSelectedCourseCollege('all');
                       setSelectedDept('all');
                       document.getElementById('courses')?.scrollIntoView({ behavior: 'smooth' });
                     }}
@@ -314,10 +435,209 @@ export const LandingView: React.FC<LandingViewProps> = ({
             );
           })}
         </div>
+
+        {filteredUniversities.length > 9 && !univQuery.trim() && univRegion === 'all' && (
+          <div className="mt-6 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setShowAllUnivs((v) => !v)}
+              className="px-4 py-2 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              {showAllUnivs
+                ? language === 'am'
+                  ? 'ጥቂት ዩኒቨርሲቲዎችን አሳይ'
+                  : 'Show Fewer Universities'
+                : language === 'am'
+                  ? `ሁሉንም ${filteredUniversities.length} ዩኒቨርሲቲዎች አሳይ`
+                  : `Show All ${filteredUniversities.length} Universities`}
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Colleges & Academic Departments Section */}
+      <section
+        id="departments"
+        className="scroll-mt-16 max-w-7xl mx-auto px-6 py-12 border-t border-slate-200 dark:border-slate-800"
+      >
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
+          <div>
+            <h2 className="font-display text-2xl font-bold text-[#0F2D52] dark:text-white">
+              {t.collegesHeading}
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+              {t.collegesSubheading}
+            </p>
+          </div>
+          <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+            {filteredDepartmentsList.length} / {departments.length}{' '}
+            {language === 'am' ? 'የትምህርት ክፍሎች' : 'Departments'}
+          </span>
+        </div>
+
+        {/* College Summary Selector Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+          {availableColleges.slice(0, 4).map((col) => {
+            const active = deptCollegeFilter === col.name;
+            return (
+              <button
+                key={col.name}
+                type="button"
+                onClick={() => setDeptCollegeFilter(active ? 'all' : col.name)}
+                aria-pressed={active}
+                className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#0F2D52] text-white border-[#0F2D52]'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-[#0D9488]'
+                }`}
+              >
+                <div
+                  className={`font-mono-tabular text-xs font-semibold ${
+                    active ? 'text-[#2dd4bf]' : 'text-[#0D9488]'
+                  }`}
+                >
+                  {col.count} {language === 'am' ? 'ክፍሎች' : 'Departments'}
+                </div>
+                <div className="font-display text-sm font-semibold mt-1">
+                  {language === 'am' ? col.nameAm : col.name}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Department Search & Filters */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mb-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <div className="md:col-span-5 relative">
+            <label htmlFor="landing-dept-search" className="sr-only">
+              {t.searchDepartmentsPlaceholder}
+            </label>
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <input
+              id="landing-dept-search"
+              type="text"
+              value={deptQuery}
+              onChange={(e) => setDeptQuery(e.target.value)}
+              placeholder={t.searchDepartmentsPlaceholder}
+              className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+            />
+          </div>
+          <div className="md:col-span-4">
+            <label htmlFor="landing-college-filter" className="sr-only">
+              {t.allColleges}
+            </label>
+            <select
+              id="landing-college-filter"
+              value={deptCollegeFilter}
+              onChange={(e) => setDeptCollegeFilter(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+            >
+              <option value="all">{t.allColleges}</option>
+              {availableColleges.map((col) => (
+                <option key={col.name} value={col.name}>
+                  {language === 'am' ? col.nameAm : col.name} ({col.count})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-3">
+            <label htmlFor="landing-dept-univ-filter" className="sr-only">
+              {t.allUniversities}
+            </label>
+            <select
+              id="landing-dept-univ-filter"
+              value={deptUnivFilter}
+              onChange={(e) => setDeptUnivFilter(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+            >
+              <option value="all">{t.allUniversities}</option>
+              {universities.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.code} — {language === 'am' && u.nameAm ? u.nameAm : u.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {displayedDepartments.map((dept) => {
+            const univ = univMap.get(dept.universityId);
+            const courseCount = courses.filter((c) => c.departmentId === dept.id).length;
+            return (
+              <div
+                key={dept.id}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1.5">
+                    <span className="font-mono-tabular font-semibold text-[#0F2D52] dark:text-slate-200">
+                      {dept.code}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">{univ?.code || 'ETH'} — {univ?.city || ''}</span>
+                  </div>
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                    {language === 'am' && dept.nameAm ? dept.nameAm : dept.name}
+                  </h3>
+                  <p className="text-xs text-[#0D9488] mt-1">
+                    {language === 'am' && dept.collegeAm
+                      ? dept.collegeAm
+                      : dept.college || 'Academic College'}
+                  </p>
+                  {dept.headName && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      {dept.headName}
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                  <span className="tabular-nums">
+                    {courseCount} {language === 'am' ? 'ኮርሶች' : courseCount === 1 ? 'Course' : 'Courses'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedUniv(dept.universityId);
+                      setSelectedCourseCollege(dept.college || 'all');
+                      setSelectedDept(dept.id);
+                      document.getElementById('courses')?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                    className="font-medium text-[#0F2D52] dark:text-[#2dd4bf] hover:underline cursor-pointer"
+                  >
+                    {language === 'am' ? 'ኮርሶችን እይ' : 'View Courses'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {filteredDepartmentsList.length > 9 &&
+          !deptQuery.trim() &&
+          deptUnivFilter === 'all' &&
+          deptCollegeFilter === 'all' && (
+            <div className="mt-6 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowAllDepts((v) => !v)}
+                className="px-4 py-2 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {showAllDepts
+                  ? language === 'am'
+                    ? 'ጥቂት ክፍሎችን አሳይ'
+                    : 'Show Fewer Departments'
+                  : language === 'am'
+                    ? `ሁሉንም ${filteredDepartmentsList.length} የትምህርት ክፍሎች አሳይ`
+                    : `Show All ${filteredDepartmentsList.length} Departments`}
+              </button>
+            </div>
+          )}
       </section>
 
       {/* Bilingual Course Catalog */}
-      <section id="courses" className="max-w-7xl mx-auto px-6 py-12 border-t border-slate-200 dark:border-slate-800">
+      <section id="courses" className="scroll-mt-16 max-w-7xl mx-auto px-6 py-12 border-t border-slate-200 dark:border-slate-800">
         <div className="mb-6">
           <h2 className="font-display text-2xl font-bold text-[#0F2D52] dark:text-white">
             {t.coursesHeading}
@@ -326,7 +646,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
         {/* Filter Bar */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mb-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="md:col-span-5 relative">
+          <div className="md:col-span-4 relative">
             <label htmlFor="landing-course-search" className="sr-only">
               {t.searchPlaceholder}
             </label>
@@ -340,7 +660,28 @@ export const LandingView: React.FC<LandingViewProps> = ({
               className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
             />
           </div>
-          <div className="md:col-span-4">
+          <div className="md:col-span-3">
+            <label htmlFor="landing-course-college-filter" className="sr-only">
+              {t.allColleges}
+            </label>
+            <select
+              id="landing-course-college-filter"
+              value={selectedCourseCollege}
+              onChange={(e) => {
+                setSelectedCourseCollege(e.target.value);
+                setSelectedDept('all');
+              }}
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+            >
+              <option value="all">{t.allColleges}</option>
+              {availableColleges.map((col) => (
+                <option key={col.name} value={col.name}>
+                  {language === 'am' ? col.nameAm : col.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-3">
             <label htmlFor="landing-univ-filter" className="sr-only">
               {t.allUniversities}
             </label>
@@ -361,7 +702,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
               ))}
             </select>
           </div>
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
             <label htmlFor="landing-dept-filter" className="sr-only">
               {t.allDepartments}
             </label>
@@ -374,7 +715,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <option value="all">{t.allDepartments}</option>
               {visibleDepartments.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {language === 'am' && d.nameAm ? d.nameAm : d.name}
+                  {d.code} — {language === 'am' && d.nameAm ? d.nameAm : d.name}
                 </option>
               ))}
             </select>
@@ -451,7 +792,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
       </section>
 
       {/* Multi-Agent & Role Governance Section */}
-      <section id="agents" className="max-w-7xl mx-auto px-6 py-12 border-t border-slate-200 dark:border-slate-800">
+      <section id="agents" className="scroll-mt-16 max-w-7xl mx-auto px-6 py-12 border-t border-slate-200 dark:border-slate-800">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch mb-10">
           <div className="lg:col-span-5 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 min-h-[260px]">
             {!labImgFailed ? (

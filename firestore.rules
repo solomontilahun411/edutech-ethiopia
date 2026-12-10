@@ -83,8 +83,10 @@ service cloud.firestore {
 
     function isValidDepartment(data) {
       return data.keys().hasAll(['universityId', 'name', 'code', 'status', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['universityId', 'name', 'nameAm', 'code', 'headName', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['universityId', 'college', 'collegeAm', 'name', 'nameAm', 'code', 'headName', 'status', 'createdBy', 'createdAt', 'updatedAt'])
         && isValidId(data.universityId)
+        && (!('college' in data) || (data.college is string && data.college.size() <= 160))
+        && (!('collegeAm' in data) || (data.collegeAm is string && data.collegeAm.size() <= 160))
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
         && (!('nameAm' in data) || (data.nameAm is string && data.nameAm.size() <= 160))
         && data.code is string && data.code.size() >= 2 && data.code.size() <= 24
@@ -258,7 +260,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAm', 'code', 'headName', 'status', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['college', 'collegeAm', 'name', 'nameAm', 'code', 'headName', 'status', 'updatedAt']);
       allow delete: if isValidId(departmentId) && isAdmin();
     }
 

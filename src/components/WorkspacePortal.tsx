@@ -29,7 +29,9 @@ import {
   canManageInstitutions,
   canManageRoles,
   canViewAuditLogs,
+  ETHIOPIAN_COLLEGES,
   filterCourses,
+  filterDepartments,
   normalizeUniversityCode,
   validateCourseInput,
   validateDepartmentInput,
@@ -111,6 +113,9 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [courseSearch, setCourseSearch] = useState('');
   const [univFilter, setUnivFilter] = useState('all');
+  const [deptSearch, setDeptSearch] = useState('');
+  const [deptUnivFilter, setDeptUnivFilter] = useState('all');
+  const [deptCollegeFilter, setDeptCollegeFilter] = useState('all');
   const [busyAction, setBusyAction] = useState(false);
 
   // University Form State
@@ -124,6 +129,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
 
   // Department Form State
   const [dUnivId, setDUnivId] = useState(universities[0]?.id || '');
+  const [dCollege, setDCollege] = useState<string>(ETHIOPIAN_COLLEGES[0].name);
   const [dName, setDName] = useState('');
   const [dNameAm, setDNameAm] = useState('');
   const [dCode, setDCode] = useState('');
@@ -177,6 +183,17 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   const enrolledIds = useMemo(() => new Set(enrollments.map((e) => e.courseId)), [enrollments]);
   const univMap = useMemo(() => new Map(universities.map((u) => [u.id, u])), [universities]);
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
+
+  const filteredDepartments = useMemo(
+    () =>
+      filterDepartments({
+        departments,
+        universityId: deptUnivFilter,
+        college: deptCollegeFilter,
+        search: deptSearch,
+      }),
+    [departments, deptUnivFilter, deptCollegeFilter, deptSearch],
+  );
 
   const filteredCourses = useMemo(
     () => filterCourses({ courses, universityId: univFilter, search: courseSearch }),
@@ -242,9 +259,12 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
     }
     setDErrors({});
     setBusyAction(true);
+    const collegeEntry = ETHIOPIAN_COLLEGES.find((c) => c.name === dCollege);
     try {
       await onCreateDepartment({
         universityId: targetUniv,
+        college: collegeEntry?.name || dCollege,
+        collegeAm: collegeEntry?.nameAm || '',
         name: dName.trim(),
         nameAm: dNameAm.trim(),
         code: dCode.trim().toUpperCase(),
@@ -730,6 +750,23 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                     {dErrors.universityId && <p className="text-xs text-red-600 mt-1">{dErrors.universityId}</p>}
                   </div>
                   <div>
+                    <label htmlFor="dept-college" className="block text-xs font-medium mb-1">
+                      College / Faculty
+                    </label>
+                    <select
+                      id="dept-college"
+                      value={dCollege}
+                      onChange={(e) => setDCollege(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    >
+                      {ETHIOPIAN_COLLEGES.map((col) => (
+                        <option key={col.name} value={col.name}>
+                          {language === 'am' ? col.nameAm : col.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
                     <label htmlFor="dept-name" className="block text-xs font-medium mb-1">
                       Department Name
                     </label>
@@ -795,23 +832,80 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
               </form>
             )}
 
+            {/* Department Directory Filter Bar */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <div className="md:col-span-4 relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <input
+                  id="ws-dept-search"
+                  type="text"
+                  aria-label="Filter departments"
+                  value={deptSearch}
+                  onChange={(e) => setDeptSearch(e.target.value)}
+                  placeholder={t.searchDepartmentsPlaceholder}
+                  className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                />
+              </div>
+              <div className="md:col-span-4">
+                <select
+                  id="ws-dept-college-filter"
+                  aria-label="Filter departments by college"
+                  value={deptCollegeFilter}
+                  onChange={(e) => setDeptCollegeFilter(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                >
+                  <option value="all">{t.allColleges}</option>
+                  {ETHIOPIAN_COLLEGES.map((col) => (
+                    <option key={col.name} value={col.name}>
+                      {language === 'am' ? col.nameAm : col.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-4">
+                <select
+                  id="ws-dept-univ-filter"
+                  aria-label="Filter departments by university"
+                  value={deptUnivFilter}
+                  onChange={(e) => setDeptUnivFilter(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                >
+                  <option value="all">{t.allUniversities}</option>
+                  {universities.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.code} — {u.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
                   <tr>
                     <th className="py-3 px-4">Code</th>
                     <th className="py-3 px-4">Department</th>
+                    <th className="py-3 px-4">College</th>
                     <th className="py-3 px-4">University</th>
                     <th className="py-3 px-4">Head</th>
                     {canManageInstitutions(effectiveRole) && <th className="py-3 px-4 text-right">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {departments.map((d) => (
+                  {filteredDepartments.map((d) => (
                     <tr key={d.id}>
                       <td className="py-3 px-4 font-mono-tabular font-semibold">{d.code}</td>
                       <td className="py-3 px-4 font-medium">
-                        {language === 'am' && d.nameAm ? d.nameAm : d.name}
+                        <div>{language === 'am' && d.nameAm ? d.nameAm : d.name}</div>
+                        {d.nameAm && language === 'en' && (
+                          <div className="text-xs text-slate-500">{d.nameAm}</div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-[#0D9488] font-medium">
+                        {language === 'am' && d.collegeAm
+                          ? d.collegeAm
+                          : d.college || 'Academic College'}
                       </td>
                       <td className="py-3 px-4 text-slate-600 dark:text-slate-400">
                         {univMap.get(d.universityId)?.name || d.universityId}

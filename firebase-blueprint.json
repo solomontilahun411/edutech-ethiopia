@@ -39,10 +39,12 @@
     },
     "Department": {
       "title": "Department",
-      "description": "Academic faculty or department belonging to a university.",
+      "description": "Academic faculty or department belonging to a university and college.",
       "type": "object",
       "properties": {
         "universityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "college": { "type": "string", "maxLength": 160 },
+        "collegeAm": { "type": "string", "maxLength": 160 },
         "name": { "type": "string", "minLength": 2, "maxLength": 160 },
         "nameAm": { "type": "string", "maxLength": 160 },
         "code": { "type": "string", "minLength": 2, "maxLength": 24 },

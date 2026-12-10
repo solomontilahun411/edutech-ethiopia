@@ -1,4 +1,35 @@
-import type { Course, LearningMaterial, UserRole } from '../types/academic';
+import type { Course, Department, LearningMaterial, UserRole } from '../types/academic';
+
+export const ETHIOPIAN_COLLEGES = [
+  {
+    name: 'College of Informatics',
+    nameAm: 'የኢንፎርማቲክስ ኮሌጅ',
+  },
+  {
+    name: 'College of Engineering & Technology',
+    nameAm: 'የምህንድስና እና ቴክኖሎጂ ኮሌጅ',
+  },
+  {
+    name: 'College of Medicine & Health Sciences',
+    nameAm: 'የህክምና እና ጤና ሳይንስ ኮሌጅ',
+  },
+  {
+    name: 'College of Natural & Computational Sciences',
+    nameAm: 'የተፈጥሮ እና ኮምፒውቴሽናል ሳይንስ ኮሌጅ',
+  },
+  {
+    name: 'College of Agriculture & Environmental Sciences',
+    nameAm: 'የግብርና እና አካባቢ ሳይንስ ኮሌጅ',
+  },
+  {
+    name: 'College of Business & Economics',
+    nameAm: 'የንግድ እና ኢኮኖሚክስ ኮሌጅ',
+  },
+  {
+    name: 'School of Law & Governance',
+    nameAm: 'የህግ እና አስተዳደር ትምህርት ቤት',
+  },
+] as const;
 
 export interface ValidationResult {
   valid: boolean;
@@ -97,10 +128,38 @@ export function formatEnrollmentId(studentUid: string, courseId: string): string
   return `${safeUid}_${safeCourse}`;
 }
 
+export function filterDepartments(params: {
+  departments: Department[];
+  universityId?: string;
+  college?: string;
+  search?: string;
+}): Department[] {
+  const q = (params.search || '').trim().toLowerCase();
+  return params.departments.filter((dept) => {
+    if (params.universityId && params.universityId !== 'all' && dept.universityId !== params.universityId) {
+      return false;
+    }
+    if (params.college && params.college !== 'all' && (dept.college || '') !== params.college) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      dept.name.toLowerCase().includes(q) ||
+      (dept.nameAm || '').toLowerCase().includes(q) ||
+      dept.code.toLowerCase().includes(q) ||
+      (dept.college || '').toLowerCase().includes(q) ||
+      (dept.collegeAm || '').toLowerCase().includes(q) ||
+      (dept.headName || '').toLowerCase().includes(q)
+    );
+  });
+}
+
 export function filterCourses(params: {
   courses: Course[];
   universityId?: string;
   departmentId?: string;
+  college?: string;
+  departmentCollegeMap?: Map<string, string>;
   search?: string;
 }): Course[] {
   const q = (params.search || '').trim().toLowerCase();
@@ -110,6 +169,12 @@ export function filterCourses(params: {
     }
     if (params.departmentId && params.departmentId !== 'all' && course.departmentId !== params.departmentId) {
       return false;
+    }
+    if (params.college && params.college !== 'all' && params.departmentCollegeMap) {
+      const deptCollege = params.departmentCollegeMap.get(course.departmentId) || '';
+      if (deptCollege !== params.college) {
+        return false;
+      }
     }
     if (!q) return true;
     return (

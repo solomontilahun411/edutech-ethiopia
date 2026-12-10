@@ -33,6 +33,8 @@ export interface University {
 export interface Department {
   id: string;
   universityId: string;
+  college?: string;
+  collegeAm?: string;
   name: string;
   nameAm?: string;
   code: string;
