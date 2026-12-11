@@ -22,8 +22,14 @@ npm run lint
 npm run build
 ```
 
-## Pushing 100+ Milestone Commits to GitHub
-Run the included Git milestone automation script from an authenticated workstation:
+## Pushing Incremental Changes & Phase Branches to GitHub
+After exporting updates from AI Studio (which omits `.git` and `.env`), run the incremental sync script to safely re-attach your remote Git history and push ONLY the changed files onto a branch:
+```bash
+chmod +x scripts/git_sync_changes.sh
+./scripts/git_sync_changes.sh phase-1-audit-campus-media "feat: add 20 campus photos, PDF upload, and Phase 1 audit"
+```
+
+For fresh initial repository setup only:
 ```bash
 chmod +x scripts/git_push_milestones.sh
 ./scripts/git_push_milestones.sh https://github.com/solomontilahun411/edutech-ethiopia.git

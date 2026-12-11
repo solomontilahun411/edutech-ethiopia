@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, Building2, Globe, GraduationCap, Moon, Search, Sh
 import type { Course, Department, LanguageCode, University } from '../types/academic';
 import { getCopy, LANGUAGES } from '../lib/i18n';
 import { ETHIOPIAN_COLLEGES, filterCourses, filterDepartments } from '../lib/academicRules';
+import { getUniversityCampusVisual } from '../lib/campusImages';
 
 interface LandingViewProps {
   language: LanguageCode;
@@ -94,6 +95,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   const [showAllDepts, setShowAllDepts] = useState<boolean>(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [labImgFailed, setLabImgFailed] = useState(false);
+  const [failedUnivImgs, setFailedUnivImgs] = useState<Record<string, boolean>>({});
 
   const universityRegions = useMemo(
     () => Array.from(new Set(universities.map((u) => u.region))).sort(),
@@ -390,29 +392,49 @@ export const LandingView: React.FC<LandingViewProps> = ({
           {displayedUniversities.map((univ) => {
             const deptCount = departments.filter((d) => d.universityId === univ.id).length;
             const courseCount = courses.filter((c) => c.universityId === univ.id).length;
+            const campusVisual = getUniversityCampusVisual(univ);
+            const showPhoto = Boolean(campusVisual && !failedUnivImgs[univ.id]);
             return (
               <div
                 key={univ.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between"
               >
                 <div>
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-2">
-                    <span className="font-mono-tabular font-semibold text-[#0F2D52] dark:text-slate-200">
-                      {univ.code}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{univ.city}, {univ.region}</span>
-                    <span className="ml-auto capitalize text-[#0D9488] font-medium">{univ.status}</span>
-                  </div>
-                  <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                    {language === 'am' && univ.nameAm ? univ.nameAm : univ.name}
-                  </h3>
-                  {univ.nameAm && language === 'en' && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{univ.nameAm}</p>
+                  {showPhoto && campusVisual ? (
+                    <div className="aspect-[16/9] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden border-b border-slate-100 dark:border-slate-800">
+                      <img
+                        src={campusVisual.src}
+                        alt={campusVisual.alt}
+                        loading="lazy"
+                        onError={() => setFailedUnivImgs((prev) => ({ ...prev, [univ.id]: true }))}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : (
+                    <div className="aspect-[16/9] w-full bg-gradient-to-br from-[#0F2D52] to-[#0D9488] flex flex-col items-center justify-center p-4 text-white border-b border-slate-100 dark:border-slate-800">
+                      <span className="font-mono-tabular text-xl font-bold tracking-wider">{univ.code}</span>
+                      <span className="text-xs text-white/80 mt-1">{univ.city}, {univ.region}</span>
+                    </div>
                   )}
+                  <div className="p-6 pb-0">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-2">
+                      <span className="font-mono-tabular font-semibold text-[#0F2D52] dark:text-slate-200">
+                        {univ.code}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{univ.city}, {univ.region}</span>
+                      <span className="ml-auto capitalize text-[#0D9488] font-medium">{univ.status}</span>
+                    </div>
+                    <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                      {language === 'am' && univ.nameAm ? univ.nameAm : univ.name}
+                    </h3>
+                    {univ.nameAm && language === 'en' && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{univ.nameAm}</p>
+                    )}
+                  </div>
                 </div>
 
-                <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                <div className="m-6 mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
                   <span className="tabular-nums">
                     {deptCount}{' '}
                     {language === 'am' ? 'ክፍሎች' : deptCount === 1 ? 'Dept' : 'Depts'} · {courseCount}{' '}

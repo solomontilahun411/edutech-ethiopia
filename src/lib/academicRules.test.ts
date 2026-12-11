@@ -9,8 +9,10 @@ import {
   formatEnrollmentId,
   normalizeUniversityCode,
   retrieveRelevantMaterials,
+  sanitizeMaterialPayload,
   validateCourseInput,
   validateDepartmentInput,
+  validateMaterialInput,
   validateUniversityInput,
 } from './academicRules';
 import type { Course, Department, LearningMaterial } from '../types/academic';
@@ -173,3 +175,61 @@ test('retrieveRelevantMaterials isolates strictly by courseId', () => {
   assert.equal(retrieved.length, 1);
   assert.equal(retrieved[0].id, 'm1');
 });
+
+test('validateMaterialInput and sanitizeMaterialPayload enforce Firestore bounds', () => {
+  const invalid = validateMaterialInput({
+    courseId: 'c1',
+    title: 'A',
+    type: 'lecture_note',
+    contentText: '',
+    pageCount: 0,
+  });
+  assert.equal(invalid.valid, false);
+  assert.ok(invalid.errors.title);
+  assert.ok(invalid.errors.contentText);
+  assert.ok(invalid.errors.pageCount);
+
+  const sanitized = sanitizeMaterialPayload({
+    courseId: ' c1 ',
+    universityId: ' u_aau ',
+    title: '  Graph Algorithms Lecture 5  ',
+    titleAm: '  የግራፍ አልጎሪዝም ክፍል 5  ',
+    type: 'lecture_note',
+    contentText: `Dijkstra shortest path\u0000 ${'x'.repeat(16000)}`,
+    pageCount: 999,
+  });
+
+  assert.equal(sanitized.courseId, 'c1');
+  assert.equal(sanitized.universityId, 'u_aau');
+  assert.equal(sanitized.title, 'Graph Algorithms Lecture 5');
+  assert.equal(sanitized.titleAm, 'የግራፍ አልጎሪዝም ክፍል 5');
+  assert.equal(sanitized.contentText.length, 15000);
+  assert.equal(sanitized.pageCount, 500);
+
+  const valid = validateMaterialInput(sanitized);
+  assert.equal(valid.valid, true);
+});
+
+test('campus visuals map cleanly to unique seeded universities', async () => {
+  const { existsSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { SEED_UNIVERSITIES } = await import('./seedData');
+  const { UNIVERSITY_CAMPUS_IMAGES, getUniversityCampusVisual } = await import('./campusImages');
+
+  const ids = new Set(SEED_UNIVERSITIES.map((u) => u.id));
+  const codes = new Set(SEED_UNIVERSITIES.map((u) => u.code));
+  assert.equal(ids.size, SEED_UNIVERSITIES.length);
+  assert.equal(codes.size, SEED_UNIVERSITIES.length);
+
+  for (const [code, visual] of Object.entries(UNIVERSITY_CAMPUS_IMAGES)) {
+    assert.ok(codes.has(code), `Missing seeded university for campus image code ${code}`);
+    const diskPath = visual.src.startsWith('/assets/')
+      ? resolve(process.cwd(), 'public', visual.src.slice(1))
+      : resolve(process.cwd(), visual.src.slice(1));
+    assert.ok(existsSync(diskPath), `Missing campus asset on disk: ${diskPath}`);
+  }
+
+  const withPhotos = SEED_UNIVERSITIES.filter((u) => Boolean(getUniversityCampusVisual(u)));
+  assert.ok(withPhotos.length >= 20, `Expected at least 20 photo-mapped universities, got ${withPhotos.length}`);
+});
+

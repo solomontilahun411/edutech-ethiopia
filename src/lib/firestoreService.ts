@@ -26,7 +26,7 @@ import type {
   UserProfile,
   UserRole,
 } from '../types/academic';
-import { formatEnrollmentId } from './academicRules';
+import { formatEnrollmentId, sanitizeMaterialPayload } from './academicRules';
 
 const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'solomontilahun411@gmail.com';
 
@@ -117,11 +117,46 @@ export async function listCourses(): Promise<Course[]> {
   }
 }
 
-export async function listMaterials(): Promise<LearningMaterial[]> {
+export async function listMaterialsForUser(
+  actor: Pick<UserProfile, 'role' | 'universityId'>,
+  enrolledCourseIds: string[],
+): Promise<LearningMaterial[]> {
   try {
-    const q = query(collection(db, 'materials'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LearningMaterial, 'id'>) }));
+    if (actor.role === 'super_admin') {
+      const q = query(collection(db, 'materials'), limit(200));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LearningMaterial, 'id'>) }));
+    }
+
+    if ((actor.role === 'teacher' || actor.role === 'admin') && actor.universityId) {
+      const q = query(
+        collection(db, 'materials'),
+        where('universityId', '==', actor.universityId),
+        limit(200),
+      );
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LearningMaterial, 'id'>) }));
+    }
+
+    const uniqueCourseIds = Array.from(new Set(enrolledCourseIds.filter(Boolean)));
+    if (uniqueCourseIds.length === 0) {
+      return [];
+    }
+
+    const results: LearningMaterial[] = [];
+    for (let i = 0; i < uniqueCourseIds.length; i += 10) {
+      const batchIds = uniqueCourseIds.slice(i, i + 10);
+      const q = query(
+        collection(db, 'materials'),
+        where('courseId', 'in', batchIds),
+        limit(100),
+      );
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        results.push({ id: d.id, ...(d.data() as Omit<LearningMaterial, 'id'>) });
+      }
+    }
+    return results;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'materials');
   }
@@ -141,11 +176,27 @@ export async function listStudentEnrollments(studentUid: string): Promise<Enroll
   }
 }
 
-export async function listUsersForAdmin(): Promise<UserProfile[]> {
+export async function listUsersForAdmin(
+  actor: Pick<UserProfile, 'role' | 'universityId'>,
+): Promise<UserProfile[]> {
   try {
-    const q = query(collection(db, 'users'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as UserProfile);
+    if (actor.role === 'super_admin') {
+      const q = query(collection(db, 'users'), limit(100));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as UserProfile);
+    }
+
+    if (actor.role === 'admin' && actor.universityId) {
+      const q = query(
+        collection(db, 'users'),
+        where('universityId', '==', actor.universityId),
+        limit(100),
+      );
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as UserProfile);
+    }
+
+    return [];
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'users');
   }
@@ -325,6 +376,56 @@ export async function deleteDepartmentRecord(actor: UserProfile, departmentId: s
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `departments/${departmentId}`);
+  }
+}
+
+export async function createMaterialRecord(
+  actor: UserProfile,
+  payload: Omit<LearningMaterial, 'id' | 'authorUid' | 'createdAt'>,
+): Promise<string> {
+  const clean = sanitizeMaterialPayload(payload);
+  const id = `mat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await setDoc(doc(db, 'materials', id), {
+      courseId: clean.courseId,
+      universityId: clean.universityId,
+      title: clean.title,
+      titleAm: clean.titleAm || '',
+      type: clean.type,
+      contentText: clean.contentText,
+      pageCount: clean.pageCount,
+      authorUid: actor.uid,
+      createdAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: 'CREATE_MATERIAL',
+      targetType: 'material',
+      targetId: id,
+      details: `Uploaded ${clean.type} "${clean.title}" (${clean.pageCount} pages) for course ${clean.courseId}`,
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `materials/${id}`);
+  }
+}
+
+export async function deleteMaterialRecord(actor: UserProfile, materialId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'materials', materialId));
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: 'DELETE_MATERIAL',
+      targetType: 'material',
+      targetId: materialId,
+      details: `Removed course material ${materialId}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `materials/${materialId}`);
   }
 }
 

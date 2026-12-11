@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { BookOpen, CheckCircle2, FileText, Send, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BookOpen, CheckCircle2, FileText, Loader2, Lock, Plus, Send, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import type {
   Course,
   Department,
@@ -9,7 +9,11 @@ import type {
   TutorMessage,
   University,
 } from '../types/academic';
-import { retrieveRelevantMaterials } from '../lib/academicRules';
+import {
+  MATERIAL_MAX_CONTENT_LENGTH,
+  validateMaterialInput,
+} from '../lib/academicRules';
+import { getCurrentIdToken } from '../lib/firebase';
 import { getCopy } from '../lib/i18n';
 
 interface CourseWorkspaceModalProps {
@@ -18,7 +22,15 @@ interface CourseWorkspaceModalProps {
   department?: Department;
   materials: LearningMaterial[];
   language: LanguageCode;
+  isAuthenticated?: boolean;
   isEnrolled: boolean;
+  initialTab?: 'tutor' | 'materials' | 'exam';
+  canManageMaterials?: boolean;
+  canDeleteAllMaterials?: boolean;
+  currentUserUid?: string;
+  onSignIn?: () => void;
+  onCreateMaterial?: (payload: Omit<LearningMaterial, 'id' | 'authorUid' | 'createdAt'>) => Promise<void>;
+  onDeleteMaterial?: (materialId: string) => Promise<void>;
   onEnroll: (course: Course) => void;
   onClose: () => void;
 }
@@ -29,12 +41,21 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   department,
   materials,
   language,
+  isAuthenticated = false,
   isEnrolled,
+  initialTab = 'tutor',
+  canManageMaterials = false,
+  canDeleteAllMaterials = false,
+  currentUserUid,
+  onSignIn,
+  onCreateMaterial,
+  onDeleteMaterial,
   onEnroll,
   onClose,
 }) => {
+  const canUseAiEndpoints = isAuthenticated && (isEnrolled || canManageMaterials);
   const t = getCopy(language);
-  const [activeTab, setActiveTab] = useState<'tutor' | 'materials' | 'exam'>('tutor');
+  const [activeTab, setActiveTab] = useState<'tutor' | 'materials' | 'exam'>(initialTab);
   const [agentMode, setAgentMode] = useState<'auto' | 'tutor' | 'document' | 'research' | 'teacher_assistant'>('auto');
   const [promptInput, setPromptInput] = useState('');
   const [lastTutorQuery, setLastTutorQuery] = useState<string | null>(null);
@@ -68,14 +89,229 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, string>>({});
   const [showExamResults, setShowExamResults] = useState(false);
 
+  // Material upload state
+  const [showUploadForm, setShowUploadForm] = useState(initialTab === 'materials');
+  const [matTitle, setMatTitle] = useState('');
+  const [matTitleAm, setMatTitleAm] = useState('');
+  const [matType, setMatType] = useState<LearningMaterial['type']>('lecture_note');
+  const [matPageCount, setMatPageCount] = useState(1);
+  const [matContent, setMatContent] = useState('');
+  const [matErrors, setMatErrors] = useState<Record<string, string>>({});
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [extractStatus, setExtractStatus] = useState<string | null>(null);
+  const [extractError, setExtractError] = useState<string | null>(null);
+  const [isSavingMaterial, setIsSavingMaterial] = useState(false);
+  const [deletingMaterialId, setDeletingMaterialId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+    setShowUploadForm(initialTab === 'materials');
+  }, [course.id, initialTab]);
+
   const courseMaterials = useMemo(
     () => materials.filter((m) => m.courseId === course.id),
     [materials, course.id],
   );
 
+  function readFileAsBase64(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Unable to read the selected file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setExtractError(null);
+    setExtractStatus(null);
+    setMatErrors({});
+
+    const lower = file.name.toLowerCase();
+    const isText =
+      file.type === 'text/plain' ||
+      file.type === 'text/markdown' ||
+      lower.endsWith('.txt') ||
+      lower.endsWith('.md');
+    const isPdf = file.type === 'application/pdf' || lower.endsWith('.pdf');
+
+    if (!isText && !isPdf) {
+      setExtractError(
+        language === 'am'
+          ? 'የተፈቀዱ የፋይል ዓይነቶች PDF፣ TXT ወይም MD ብቻ ናቸው።'
+          : 'Unsupported file format. Please choose a PDF, TXT, or MD file.',
+      );
+      return;
+    }
+
+    if (file.size > 6 * 1024 * 1024) {
+      setExtractError(
+        language === 'am'
+          ? 'የፋይሉ መጠን ከ6 MB መብለጥ የለበትም።'
+          : 'File is larger than 6 MB. Please upload a smaller lecture PDF or paste the key notes.',
+      );
+      return;
+    }
+
+    const derivedTitle = file.name.replace(/\.(pdf|txt|md)$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 180);
+
+    if (isText) {
+      try {
+        const text = (await file.text()).replace(/\u0000/g, '').trim();
+        if (!text) {
+          setExtractError(
+            language === 'am' ? 'የተመረጠው ፋይል ባዶ ነው።' : 'The selected text file is empty.',
+          );
+          return;
+        }
+        if (!matTitle.trim()) setMatTitle(derivedTitle || 'Lecture Notes');
+        setMatContent(text.slice(0, MATERIAL_MAX_CONTENT_LENGTH));
+        setMatPageCount(Math.max(1, Math.min(500, Math.ceil(text.length / 2200))));
+        setExtractStatus(
+          language === 'am'
+            ? `ከ"${file.name}" ጽሑፍ በተሳካ ሁኔታ ተነቧል።`
+            : `Loaded study text from "${file.name}". Review and save to course.`,
+        );
+      } catch {
+        setExtractError('Unable to read the selected text file.');
+      }
+      return;
+    }
+
+    if (!isAuthenticated) {
+      setExtractError(
+        language === 'am'
+          ? 'PDF ፋይሎችን በAI ለማውጣት በመጀመሪያ በGoogle ይግቡ።'
+          : 'Please sign in with Google to extract structured text from PDF files.',
+      );
+      return;
+    }
+
+    setIsExtracting(true);
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) {
+        throw new Error('Authentication session expired. Please sign in again.');
+      }
+      const base64Data = await readFileAsBase64(file);
+      const res = await fetch('/api/materials/extract', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          courseId: course.id,
+          universityId: course.universityId,
+          fileName: file.name,
+          mimeType: 'application/pdf',
+          base64Data,
+          language,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to extract text from PDF.');
+      }
+      setMatTitle(data.title || derivedTitle || 'Course PDF Material');
+      if (data.titleAm) setMatTitleAm(data.titleAm);
+      setMatPageCount(Math.max(1, Math.min(500, Math.round(Number(data.pageCount) || 1))));
+      setMatContent(String(data.contentText || '').slice(0, MATERIAL_MAX_CONTENT_LENGTH));
+      setExtractStatus(
+        language === 'am'
+          ? `ከ"${file.name}" የትምህርት ይዘት በተሳካ ሁኔታ ወጥቷል።`
+          : `Extracted structured study notes from "${file.name}". Review and save to course.`,
+      );
+    } catch (err: unknown) {
+      setExtractError(
+        err instanceof Error
+          ? err.message
+          : 'Could not extract PDF automatically. You can paste key notes below.',
+      );
+    } finally {
+      setIsExtracting(false);
+    }
+  }
+
+  async function handleSaveMaterial(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onCreateMaterial || isSavingMaterial) return;
+    const validation = validateMaterialInput({
+      courseId: course.id,
+      title: matTitle,
+      titleAm: matTitleAm,
+      type: matType,
+      contentText: matContent,
+      pageCount: Math.round(Number(matPageCount) || 0),
+    });
+    setMatErrors(validation.errors);
+    if (!validation.valid) return;
+
+    setIsSavingMaterial(true);
+    setExtractError(null);
+    try {
+      await onCreateMaterial({
+        courseId: course.id,
+        universityId: course.universityId,
+        title: matTitle.trim(),
+        ...(matTitleAm.trim() ? { titleAm: matTitleAm.trim() } : {}),
+        type: matType,
+        contentText: matContent.trim(),
+        pageCount: Math.max(1, Math.min(500, Math.round(Number(matPageCount) || 1))),
+      });
+      setMatTitle('');
+      setMatTitleAm('');
+      setMatType('lecture_note');
+      setMatPageCount(1);
+      setMatContent('');
+      setExtractStatus(null);
+      setMatErrors({});
+      setShowUploadForm(false);
+    } catch (err: unknown) {
+      setExtractError(err instanceof Error ? err.message : 'Unable to save course material.');
+    } finally {
+      setIsSavingMaterial(false);
+    }
+  }
+
+  async function handleDeleteMaterialClick(materialId: string) {
+    if (!onDeleteMaterial || deletingMaterialId) return;
+    setDeletingMaterialId(materialId);
+    try {
+      await onDeleteMaterial(materialId);
+    } finally {
+      setDeletingMaterialId(null);
+    }
+  }
+
   async function handleAskTutor(questionText?: string, isRetry = false) {
     const query = (questionText ?? promptInput).trim();
     if (!query || isSending) return;
+    if (!isAuthenticated) {
+      setTutorError(
+        language === 'am'
+          ? 'የAI አስጠኚን ለመጠቀም በመጀመሪያ በGoogle ይግቡ።'
+          : 'Please sign in with Google to use the grounded AI Tutor.',
+      );
+      return;
+    }
+    if (!canUseAiEndpoints) {
+      setTutorError(
+        language === 'am'
+          ? 'የAI አስጠኚን ለመጠቀም በመጀመሪያ በዚህ ኮርስ ይመዝገቡ።'
+          : 'Please enroll in this course first to access the AI Tutor.',
+      );
+      return;
+    }
+
     setTutorError(null);
     setLastTutorQuery(query);
     if (!isRetry) {
@@ -90,27 +326,26 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     setIsSending(true);
 
     try {
-      const relevant = retrieveRelevantMaterials({
-        query,
-        materials: courseMaterials,
-        courseId: course.id,
-        limit: 3,
-      });
-      const materialsContext = relevant
-        .map((m) => `[${m.title} (${m.pageCount} pages)]\n${m.contentText}`)
-        .join('\n\n');
+      const idToken = await getCurrentIdToken();
+      if (!idToken) {
+        throw new Error('Authentication session expired. Please sign in again.');
+      }
 
       const res = await fetch('/api/ai/tutor', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
+          courseId: course.id,
+          universityId: course.universityId,
           message: query,
           courseTitle: course.title,
           courseCode: course.code,
           universityName: university?.name || 'Ethiopian University',
           language,
           agentMode,
-          materialsContext,
         }),
       });
       const data = await res.json();
@@ -136,28 +371,49 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
 
   async function handleGenerateExam() {
     if (examLoading) return;
+    if (!isAuthenticated) {
+      setExamError(
+        language === 'am'
+          ? 'የልምምድ ፈተና ለማዘጋጀት በመጀመሪያ በGoogle ይግቡ።'
+          : 'Please sign in with Google to generate practice examinations.',
+      );
+      return;
+    }
+    if (!canUseAiEndpoints) {
+      setExamError(
+        language === 'am'
+          ? 'ፈተና ለመሥራት በመጀመሪያ በዚህ ኮርስ ይመዝገቡ።'
+          : 'Please enroll in this course before generating a practice exam.',
+      );
+      return;
+    }
+
     setExamError(null);
     setExamLoading(true);
     setShowExamResults(false);
     setSelectedAnswers({});
 
     try {
-      const materialsContext = courseMaterials
-        .slice(0, 3)
-        .map((m) => `${m.title}: ${m.contentText}`)
-        .join('\n\n');
+      const idToken = await getCurrentIdToken();
+      if (!idToken) {
+        throw new Error('Authentication session expired. Please sign in again.');
+      }
 
       const res = await fetch('/api/ai/exam', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
+          courseId: course.id,
+          universityId: course.universityId,
           courseTitle: course.title,
           courseCode: course.code,
           topic: examTopic,
           difficulty: examDifficulty,
           language: language === 'am' ? 'am' : 'en',
           count: 4,
-          materialsContext,
         }),
       });
       const data = await res.json();
@@ -349,6 +605,40 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                 </div>
               )}
 
+              {!canUseAiEndpoints && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                    <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {!isAuthenticated
+                        ? language === 'am'
+                          ? 'የAI አስጠኚን እና የተፈቀዱ የኮርስ ሰነዶችን ለመጠቀም በGoogle ይግቡ።'
+                          : 'Sign in with Google to use the authenticated AI Tutor and course materials.'
+                        : language === 'am'
+                          ? 'ይህን ኮርስ ለመጠቀም በመጀመሪያ ይመዝገቡ።'
+                          : 'Enroll in this course to unlock the AI Tutor.'}
+                    </span>
+                  </div>
+                  {!isAuthenticated && onSignIn ? (
+                    <button
+                      type="button"
+                      onClick={onSignIn}
+                      className="px-3 py-1.5 font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {language === 'am' ? 'በGoogle ይግቡ' : 'Sign in with Google'}
+                    </button>
+                  ) : !isEnrolled ? (
+                    <button
+                      type="button"
+                      onClick={() => onEnroll(course)}
+                      className="px-3 py-1.5 font-medium bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {t.enrollAction}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -365,12 +655,12 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                   value={promptInput}
                   onChange={(e) => setPromptInput(e.target.value)}
                   placeholder={t.aiTutorPlaceholder}
-                  disabled={isSending}
-                  className="flex-1 px-4 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0D9488]"
+                  disabled={isSending || !canUseAiEndpoints}
+                  className="flex-1 px-4 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0D9488] disabled:opacity-60"
                 />
                 <button
                   type="submit"
-                  disabled={isSending || !promptInput.trim()}
+                  disabled={isSending || !promptInput.trim() || !canUseAiEndpoints}
                   className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium bg-[#0F2D52] hover:bg-[#163d6e] disabled:opacity-50 text-white rounded-xl transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Send className="w-4 h-4" aria-hidden="true" />
@@ -382,37 +672,288 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
 
           {activeTab === 'materials' && (
             <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                    {language === 'am' ? 'የኮርሱ የተፈቀዱ የትምህርት ሰነዶች' : 'Approved Course Materials & Lecture Notes'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {language === 'am'
+                      ? 'የAI አስጠኚው እና የልምምድ ፈተናው መልሶቻቸውን በእነዚህ ሰነዶች ላይ ይመሠርታሉ።'
+                      : 'The AI Tutor and Practice Exam agents ground their responses in these materials.'}
+                  </p>
+                </div>
+                {canManageMaterials && onCreateMaterial && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUploadForm((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t.uploadMaterialAction}</span>
+                  </button>
+                )}
+              </div>
+
+              {canManageMaterials && onCreateMaterial && showUploadForm && (
+                <form
+                  onSubmit={handleSaveMaterial}
+                  className="p-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#0F2D52] dark:text-slate-200">
+                      {language === 'am'
+                        ? 'PDF፣ TXT ወይም የትምህርት ማስታወሻ ይጫኑ'
+                        : 'Upload PDF, TXT, or Markdown Lecture Handout'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowUploadForm(false)}
+                      className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    >
+                      {language === 'am' ? 'ዝጋ' : 'Close'}
+                    </button>
+                  </div>
+
+                  {/* File Picker */}
+                  <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-slate-600 dark:text-slate-300">
+                      <div className="font-medium text-slate-900 dark:text-white">
+                        {language === 'am'
+                          ? 'ፋይል ይምረጡ (.pdf, .txt, .md — እስከ 6 MB)'
+                          : 'Choose a lecture file (.pdf, .txt, .md — up to 6 MB)'}
+                      </div>
+                      <div className="text-slate-500 dark:text-slate-400 mt-0.5">
+                        {language === 'am'
+                          ? 'PDF ሲጫን AI ዋና ዋና ነጥቦችን አውጥቶ ይሞላልዎታል ወይም ከታች በቀጥታ መጻፍ ይችላሉ።'
+                          : 'PDF files are parsed automatically into structured study text, or you can paste notes below.'}
+                      </div>
+                    </div>
+                    <label
+                      htmlFor="material-file-input"
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap ${
+                        isExtracting ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      {isExtracting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0D9488]" aria-hidden="true" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5 text-[#0D9488]" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isExtracting
+                          ? t.extractingDocument
+                          : language === 'am'
+                            ? 'ፋይል ምረጥ'
+                            : 'Choose File'}
+                      </span>
+                      <input
+                        id="material-file-input"
+                        type="file"
+                        accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+                        onChange={handleFileSelected}
+                        disabled={isExtracting}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  {extractStatus && (
+                    <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200">
+                      {extractStatus}
+                    </div>
+                  )}
+
+                  {extractError && (
+                    <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+                      {extractError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="material-title-input" className="block text-xs font-medium mb-1">
+                        {language === 'am' ? 'የሰነዱ ርዕስ (እንግሊዝኛ)' : 'Material Title (English)'}
+                      </label>
+                      <input
+                        id="material-title-input"
+                        type="text"
+                        value={matTitle}
+                        onChange={(e) => setMatTitle(e.target.value)}
+                        placeholder="Lecture 4: Graph Traversal & Dijkstra"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                      {matErrors.title && <p className="text-xs text-red-600 mt-1">{matErrors.title}</p>}
+                    </div>
+                    <div>
+                      <label htmlFor="material-title-am-input" className="block text-xs font-medium mb-1">
+                        {language === 'am' ? 'ርዕስ በአማርኛ (አማራጭ)' : 'Title in Amharic (Optional)'}
+                      </label>
+                      <input
+                        id="material-title-am-input"
+                        type="text"
+                        value={matTitleAm}
+                        onChange={(e) => setMatTitleAm(e.target.value)}
+                        placeholder="ምዕራፍ 4፡ የግራፍ አልጎሪዝም"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                      {matErrors.titleAm && <p className="text-xs text-red-600 mt-1">{matErrors.titleAm}</p>}
+                    </div>
+                    <div>
+                      <label htmlFor="material-type-select" className="block text-xs font-medium mb-1">
+                        {language === 'am' ? 'የሰነድ ዓይነት' : 'Material Type'}
+                      </label>
+                      <select
+                        id="material-type-select"
+                        value={matType}
+                        onChange={(e) => setMatType(e.target.value as LearningMaterial['type'])}
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      >
+                        <option value="lecture_note">Lecture Note</option>
+                        <option value="syllabus">Course Syllabus</option>
+                        <option value="lab_guide">Lab Guide</option>
+                        <option value="reading">Reference Reading</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="material-pages-input" className="block text-xs font-medium mb-1">
+                        {language === 'am' ? 'የገጾች ብዛት' : 'Estimated Page Count'}
+                      </label>
+                      <input
+                        id="material-pages-input"
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={matPageCount}
+                        onChange={(e) => setMatPageCount(Number(e.target.value))}
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg tabular-nums"
+                      />
+                      {matErrors.pageCount && <p className="text-xs text-red-600 mt-1">{matErrors.pageCount}</p>}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="material-content-input" className="block text-xs font-medium">
+                        {language === 'am' ? 'የትምህርት ይዘት / የተወሰደ ጽሑፍ' : 'Lecture Content / Extracted Study Text'}
+                      </label>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {matContent.length.toLocaleString()} / {MATERIAL_MAX_CONTENT_LENGTH.toLocaleString()}
+                      </span>
+                    </div>
+                    <textarea
+                      id="material-content-input"
+                      rows={5}
+                      maxLength={MATERIAL_MAX_CONTENT_LENGTH}
+                      value={matContent}
+                      onChange={(e) => setMatContent(e.target.value)}
+                      placeholder="Paste or review extracted lecture notes, formulas, definitions, and examples..."
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg leading-relaxed"
+                    />
+                    {matErrors.contentText && <p className="text-xs text-red-600 mt-1">{matErrors.contentText}</p>}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="submit"
+                      disabled={isSavingMaterial || isExtracting}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-lg transition-colors cursor-pointer"
+                    >
+                      {isSavingMaterial && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                      <span>{t.saveMaterialAction}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
               {courseMaterials.length === 0 ? (
                 <div className="p-8 text-center border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-500">
-                  No lecture materials uploaded for this course yet.
+                  {language === 'am'
+                    ? 'ለዚህ ኮርስ እስካሁን ምንም የትምህርት ሰነድ አልተጫነም።'
+                    : 'No lecture materials uploaded for this course yet.'}
                 </div>
               ) : (
-                courseMaterials.map((mat) => (
-                  <div
-                    key={mat.id}
-                    className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1.5">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-[#0D9488]">
-                        <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{mat.type.replace('_', ' ')}</span>
-                      </span>
-                      <span className="tabular-nums">{mat.pageCount} pages</span>
+                courseMaterials.map((mat) => {
+                  const canDeleteThis =
+                    canManageMaterials &&
+                    Boolean(onDeleteMaterial) &&
+                    (canDeleteAllMaterials || mat.authorUid === currentUserUid);
+                  return (
+                    <div
+                      key={mat.id}
+                      className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1.5">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-[#0D9488]">
+                          <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{mat.type.replace('_', ' ')}</span>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="tabular-nums">
+                            {mat.pageCount} {mat.pageCount === 1 ? 'page' : 'pages'}
+                          </span>
+                          {canDeleteThis && onDeleteMaterial && (
+                            <button
+                              type="button"
+                              disabled={deletingMaterialId === mat.id}
+                              onClick={() => handleDeleteMaterialClick(mat.id)}
+                              aria-label={`Delete ${mat.title}`}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                        {language === 'am' && mat.titleAm ? mat.titleAm : mat.title}
+                      </h3>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed whitespace-pre-wrap">
+                        {mat.contentText}
+                      </p>
                     </div>
-                    <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                      {language === 'am' && mat.titleAm ? mat.titleAm : mat.title}
-                    </h3>
-                    <p className="text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
-                      {mat.contentText}
-                    </p>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
 
           {activeTab === 'exam' && (
             <div className="space-y-6">
+              {!canUseAiEndpoints && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                    <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {!isAuthenticated
+                        ? language === 'am'
+                          ? 'የልምምድ ፈተና ለማዘጋጀት በGoogle ይግቡ።'
+                          : 'Sign in with Google to generate verified practice examinations.'
+                        : language === 'am'
+                          ? 'ፈተና ለመሥራት በመጀመሪያ በዚህ ኮርስ ይመዝገቡ።'
+                          : 'Enroll in this course to generate grounded practice exams.'}
+                    </span>
+                  </div>
+                  {!isAuthenticated && onSignIn ? (
+                    <button
+                      type="button"
+                      onClick={onSignIn}
+                      className="px-3 py-1.5 font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {language === 'am' ? 'በGoogle ይግቡ' : 'Sign in with Google'}
+                    </button>
+                  ) : !isEnrolled ? (
+                    <button
+                      type="button"
+                      onClick={() => onEnroll(course)}
+                      className="px-3 py-1.5 font-medium bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {t.enrollAction}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl">
                 <div className="sm:col-span-6">
                   <label htmlFor="exam-topic-input" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -445,7 +986,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                   <button
                     type="button"
                     onClick={handleGenerateExam}
-                    disabled={examLoading}
+                    disabled={examLoading || !canUseAiEndpoints}
                     className="w-full px-4 py-2 text-sm font-medium bg-[#0F2D52] hover:bg-[#163d6e] disabled:opacity-50 text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                   >
                     {examLoading ? 'Generating...' : t.generateExam}

@@ -5,6 +5,25 @@ interface ErrorBoundaryState {
   message: string;
 }
 
+function sanitizeErrorMessage(rawMessage: string | undefined): string {
+  if (!rawMessage) return 'An unexpected application error occurred.';
+  const trimmed = rawMessage.trim();
+  if (trimmed.startsWith('{') && trimmed.includes('"authInfo"')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: string; operationType?: string };
+      if (parsed?.error && /permission/i.test(parsed.error)) {
+        return 'You do not have permission to perform this academic operation.';
+      }
+      if (parsed?.error) {
+        return 'A database synchronization error occurred. Please try again.';
+      }
+    } catch {
+      return 'A database synchronization error occurred. Please try again.';
+    }
+  }
+  return trimmed.length > 240 ? `${trimmed.slice(0, 240)}...` : trimmed;
+}
+
 export class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
@@ -17,7 +36,7 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
-      message: error.message || 'An unexpected error occurred.',
+      message: sanitizeErrorMessage(error?.message),
     };
   }
 

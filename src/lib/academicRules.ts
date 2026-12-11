@@ -106,6 +106,70 @@ export function validateCourseInput(input: {
   return { valid: Object.keys(errors).length === 0, errors };
 }
 
+export const MATERIAL_TYPES = ['lecture_note', 'syllabus', 'lab_guide', 'reading'] as const;
+export const MATERIAL_MAX_CONTENT_LENGTH = 15000;
+
+export function sanitizeMaterialPayload(input: {
+  courseId: string;
+  universityId: string;
+  title: string;
+  titleAm?: string;
+  type: LearningMaterial['type'];
+  contentText: string;
+  pageCount: number;
+}): Omit<LearningMaterial, 'id' | 'authorUid' | 'createdAt'> {
+  const safeType = MATERIAL_TYPES.includes(input.type) ? input.type : 'lecture_note';
+  const cleanTitle = input.title.trim().slice(0, 180);
+  const cleanTitleAm = (input.titleAm || '').trim().slice(0, 180);
+  const cleanContent = input.contentText.replace(/\u0000/g, '').trim().slice(0, MATERIAL_MAX_CONTENT_LENGTH);
+  const parsedPages = Math.round(Number(input.pageCount) || 1);
+  const safePages = Math.max(1, Math.min(500, parsedPages));
+
+  return {
+    courseId: input.courseId.trim(),
+    universityId: input.universityId.trim(),
+    title: cleanTitle,
+    ...(cleanTitleAm ? { titleAm: cleanTitleAm } : {}),
+    type: safeType,
+    contentText: cleanContent,
+    pageCount: safePages,
+  };
+}
+
+export function validateMaterialInput(input: {
+  courseId: string;
+  title: string;
+  titleAm?: string;
+  type: string;
+  contentText: string;
+  pageCount: number;
+}): ValidationResult {
+  const errors: Record<string, string> = {};
+  if (!input.courseId?.trim()) {
+    errors.courseId = 'Course is required.';
+  }
+  const cleanTitle = (input.title || '').trim();
+  if (cleanTitle.length < 2 || cleanTitle.length > 180) {
+    errors.title = 'Material title must be between 2 and 180 characters.';
+  }
+  if (input.titleAm && input.titleAm.trim().length > 180) {
+    errors.titleAm = 'Amharic title must be 180 characters or fewer.';
+  }
+  if (!MATERIAL_TYPES.includes(input.type as LearningMaterial['type'])) {
+    errors.type = 'Select a valid material type.';
+  }
+  const cleanContent = (input.contentText || '').trim();
+  if (cleanContent.length < 1) {
+    errors.contentText = 'Lecture content or extracted text cannot be empty.';
+  } else if (cleanContent.length > MATERIAL_MAX_CONTENT_LENGTH) {
+    errors.contentText = `Content must be ${MATERIAL_MAX_CONTENT_LENGTH.toLocaleString()} characters or fewer.`;
+  }
+  if (!Number.isInteger(input.pageCount) || input.pageCount < 1 || input.pageCount > 500) {
+    errors.pageCount = 'Page count must be an integer between 1 and 500.';
+  }
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
 export function canManageInstitutions(role: UserRole): boolean {
   return role === 'admin' || role === 'super_admin';
 }
