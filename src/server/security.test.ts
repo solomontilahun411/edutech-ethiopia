@@ -369,3 +369,63 @@ test('authorized tutor ignores forged client materialsContext and rate limiter t
     },
   );
 });
+
+test('tutor uses ranked course-isolated materialChunks with page citations when available', async () => {
+  let receivedWrapped = '';
+  await withTestServer(
+    {
+      fetchCourseChunks: async () => [
+        {
+          id: 'mat_1_chunk_0',
+          materialId: 'mat_1',
+          courseId: 'course_aau_algo',
+          universityId: 'univ_aau',
+          chunkIndex: 0,
+          pageNumber: 7,
+          content: 'Bellman-Ford handles negative edge weights in O(VE) time.',
+          keywords: ['bellman', 'negative', 'weights'],
+          authorUid: 'tea_aau',
+        },
+        {
+          id: 'mat_other_chunk_0',
+          materialId: 'mat_other',
+          courseId: 'course_other',
+          universityId: 'univ_ju',
+          chunkIndex: 0,
+          pageNumber: 1,
+          content: 'LEAKED_OTHER_COURSE_CHUNK',
+          keywords: ['bellman', 'negative', 'weights'],
+          authorUid: 'tea_ju',
+        },
+      ],
+      runTutorAi: async (input) => {
+        receivedWrapped = input.wrappedMaterials;
+        return {
+          answer: 'Bellman-Ford relaxes edges V-1 times.',
+          agentUsed: 'AI Tutor Agent',
+          citations: ['Dijkstra Shortest Path [Page 7]'],
+          evaluationStatus: 'verified',
+          followUpPrompts: ['Compare Bellman-Ford and Dijkstra'],
+        };
+      },
+    },
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/tutor`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-student-enrolled',
+        },
+        body: JSON.stringify({
+          courseId: 'course_aau_algo',
+          message: 'How does Bellman-Ford handle negative edge weights?',
+          language: 'en',
+        }),
+      });
+      assert.equal(res.status, 200);
+      assert.equal(receivedWrapped.includes('[Page 7]'), true);
+      assert.equal(receivedWrapped.includes('Bellman-Ford handles negative edge weights'), true);
+      assert.equal(receivedWrapped.includes('LEAKED_OTHER_COURSE_CHUNK'), false);
+    },
+  );
+});

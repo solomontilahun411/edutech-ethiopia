@@ -446,6 +446,8 @@ export default function App() {
             canManageMaterials={canManageMaterials}
             canDeleteAllMaterials={canDeleteAllMaterials}
             currentUserUid={userProfile.uid}
+            userProfile={userProfile}
+            userRole={effectiveRole}
             onSignIn={handleSignIn}
             onCreateMaterial={handleCreateMaterial}
             onDeleteMaterial={handleDeleteMaterial}

@@ -1,19 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpen, CheckCircle2, FileText, Loader2, Lock, Plus, Send, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { BookOpen, BookmarkCheck, CheckCircle2, FileText, Loader2, Lock, Plus, Send, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import type {
   Course,
   Department,
   ExamQuestion,
+  Examination,
   LanguageCode,
   LearningMaterial,
   TutorMessage,
   University,
+  UserProfile,
+  UserRole,
 } from '../types/academic';
 import {
   MATERIAL_MAX_CONTENT_LENGTH,
   validateMaterialInput,
 } from '../lib/academicRules';
 import { getCurrentIdToken } from '../lib/firebase';
+import {
+  appendConversationMessage,
+  ensureCourseConversation,
+  getStudentLearningProgress,
+  listConversationMessages,
+  listCourseExaminations,
+  recordAiUsageEvent,
+  saveCourseExamination,
+  updateExaminationStatus,
+  upsertLearningProgress,
+} from '../lib/firestoreService';
 import { getCopy } from '../lib/i18n';
 
 interface CourseWorkspaceModalProps {
@@ -28,6 +42,8 @@ interface CourseWorkspaceModalProps {
   canManageMaterials?: boolean;
   canDeleteAllMaterials?: boolean;
   currentUserUid?: string;
+  userProfile?: UserProfile;
+  userRole?: UserRole;
   onSignIn?: () => void;
   onCreateMaterial?: (payload: Omit<LearningMaterial, 'id' | 'authorUid' | 'createdAt'>) => Promise<void>;
   onDeleteMaterial?: (materialId: string) => Promise<void>;
@@ -47,6 +63,8 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   canManageMaterials = false,
   canDeleteAllMaterials = false,
   currentUserUid,
+  userProfile,
+  userRole = 'student',
   onSignIn,
   onCreateMaterial,
   onDeleteMaterial,
@@ -61,6 +79,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   const [lastTutorQuery, setLastTutorQuery] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [tutorError, setTutorError] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<TutorMessage[]>([
     {
       id: 'welcome',
@@ -88,6 +107,11 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   const [questions, setQuestions] = useState<ExamQuestion[]>([]);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, string>>({});
   const [showExamResults, setShowExamResults] = useState(false);
+  const [savedExams, setSavedExams] = useState<Examination[]>([]);
+  const [loadingSavedExams, setLoadingSavedExams] = useState(false);
+  const [savingExam, setSavingExam] = useState(false);
+  const [updatingExamId, setUpdatingExamId] = useState<string | null>(null);
+  const [examPersistMessage, setExamPersistMessage] = useState<string | null>(null);
 
   // Material upload state
   const [showUploadForm, setShowUploadForm] = useState(initialTab === 'materials');
@@ -103,10 +127,89 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
   const [isSavingMaterial, setIsSavingMaterial] = useState(false);
   const [deletingMaterialId, setDeletingMaterialId] = useState<string | null>(null);
 
+  const welcomeMessage = useMemo<TutorMessage>(
+    () => ({
+      id: 'welcome',
+      sender: 'assistant',
+      agentUsed: 'AI Tutor Agent',
+      content:
+        language === 'am'
+          ? `እንኳን ወደ ${course.titleAm || course.title} በደህና መጡ። ከዚህ ኮርስ ቁሳቁሶች ጋር የተገናኘ ማንኛውንም ጥያቄ በአማርኛ ወይም በእንግሊዝኛ መጠየቅ ይችላሉ።`
+          : `Welcome to ${course.code}: ${course.title}. Ask any question in English or Amharic—answers are grounded in this course's approved materials.`,
+      citations: [],
+      evaluationStatus: 'verified',
+      followUpPrompts: [
+        language === 'am' ? 'የዚህን ኮርስ ዋና ርዕሶች አብራራልኝ' : 'Explain the core foundational concepts of this course',
+        language === 'am' ? 'በምሳሌ አስደግፈህ አሳየኝ' : 'Walk me through a practical university example',
+      ],
+    }),
+    [course.code, course.title, course.titleAm, language],
+  );
+
   useEffect(() => {
     setActiveTab(initialTab);
     setShowUploadForm(initialTab === 'materials');
   }, [course.id, initialTab]);
+
+  useEffect(() => {
+    let active = true;
+    if (!canUseAiEndpoints || !currentUserUid) {
+      setConversationId(null);
+      setMessages([welcomeMessage]);
+      return;
+    }
+
+    (async () => {
+      try {
+        const convId = await ensureCourseConversation({
+          userUid: currentUserUid,
+          courseId: course.id,
+          universityId: course.universityId,
+          agentType: 'tutor',
+          language,
+          title: `${course.code}: ${course.title}`,
+        });
+        if (!active) return;
+        setConversationId(convId);
+        const storedMessages = await listConversationMessages(convId);
+        if (!active) return;
+        setMessages(storedMessages.length > 0 ? [welcomeMessage, ...storedMessages] : [welcomeMessage]);
+      } catch {
+        if (active) {
+          setMessages([welcomeMessage]);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [canUseAiEndpoints, course.id, course.code, course.title, course.universityId, currentUserUid, language, welcomeMessage]);
+
+  useEffect(() => {
+    let active = true;
+    if (activeTab !== 'exam' || !canUseAiEndpoints) {
+      return;
+    }
+    setLoadingSavedExams(true);
+    listCourseExaminations(course.id, {
+      role: userRole,
+      universityId: userProfile?.universityId || '',
+    })
+      .then((rows) => {
+        if (active) setSavedExams(rows);
+      })
+      .catch(() => {
+        if (active) setSavedExams([]);
+      })
+      .finally(() => {
+        if (active) setLoadingSavedExams(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [activeTab, canUseAiEndpoints, course.id, userProfile?.universityId, userRole]);
 
   const courseMaterials = useMemo(
     () => materials.filter((m) => m.courseId === course.id),
@@ -362,6 +465,40 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
         followUpPrompts: data.followUpPrompts || [],
       };
       setMessages((prev) => [...prev, assistantMsg]);
+
+      if (currentUserUid) {
+        try {
+          const convId =
+            conversationId ||
+            (await ensureCourseConversation({
+              userUid: currentUserUid,
+              courseId: course.id,
+              universityId: course.universityId,
+              agentType: agentMode === 'auto' ? 'tutor' : agentMode,
+              language,
+              title: `${course.code}: ${course.title}`,
+            }));
+          setConversationId(convId);
+          await appendConversationMessage(convId, { sender: 'user', content: query });
+          await appendConversationMessage(convId, {
+            sender: 'assistant',
+            agentUsed: assistantMsg.agentUsed,
+            content: assistantMsg.content,
+            citations: assistantMsg.citations,
+            evaluationStatus: assistantMsg.evaluationStatus,
+          });
+          await recordAiUsageEvent({
+            userUid: currentUserUid,
+            universityId: course.universityId,
+            courseId: course.id,
+            agentType: assistantMsg.agentUsed || agentMode,
+            modelName: 'gemini-4-hydrogen',
+            estimatedTokens: Math.max(120, Math.round((query.length + assistantMsg.content.length) / 4)),
+          });
+        } catch {
+          // Non-blocking persistence fallback
+        }
+      }
     } catch (err: unknown) {
       setTutorError(err instanceof Error ? err.message : 'Unable to reach AI Tutor.');
     } finally {
@@ -389,6 +526,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
     }
 
     setExamError(null);
+    setExamPersistMessage(null);
     setExamLoading(true);
     setShowExamResults(false);
     setSelectedAnswers({});
@@ -420,12 +558,104 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
       if (!res.ok) {
         throw new Error(data.error || 'Failed to generate examination.');
       }
+      const nextQuestions = Array.isArray(data.questions) ? (data.questions as ExamQuestion[]) : [];
       setExamTitle(data.examTitle || `${course.code} Practice Assessment`);
-      setQuestions(Array.isArray(data.questions) ? data.questions : []);
+      setQuestions(nextQuestions);
+
+      if (currentUserUid) {
+        void recordAiUsageEvent({
+          userUid: currentUserUid,
+          universityId: course.universityId,
+          courseId: course.id,
+          agentType: 'exam',
+          modelName: 'gemini-4-hydrogen',
+          estimatedTokens: Math.max(250, nextQuestions.length * 160),
+        }).catch(() => {});
+      }
     } catch (err: unknown) {
       setExamError(err instanceof Error ? err.message : 'Unable to generate examination.');
     } finally {
       setExamLoading(false);
+    }
+  }
+
+  async function handleSaveGeneratedExam(targetStatus: 'draft' | 'published') {
+    if (!userProfile || !canManageMaterials || questions.length === 0 || savingExam) return;
+    setSavingExam(true);
+    setExamError(null);
+    setExamPersistMessage(null);
+    try {
+      const examId = await saveCourseExamination(userProfile, {
+        courseId: course.id,
+        universityId: course.universityId,
+        title: examTitle || `${course.code} Practice Assessment`,
+        difficulty: examDifficulty,
+        language: language === 'am' ? 'am' : 'en',
+        status: targetStatus,
+        questions,
+      });
+      setSavedExams((prev) => [
+        {
+          id: examId,
+          courseId: course.id,
+          universityId: course.universityId,
+          title: examTitle || `${course.code} Practice Assessment`,
+          difficulty: examDifficulty,
+          language: language === 'am' ? 'am' : 'en',
+          status: targetStatus,
+          createdByUid: userProfile.uid,
+          questions,
+        },
+        ...prev,
+      ]);
+      setExamPersistMessage(
+        targetStatus === 'published'
+          ? language === 'am'
+            ? 'ፈተናው ለተማሪዎች ታትሟል።'
+            : 'Examination saved and published to enrolled students.'
+          : language === 'am'
+            ? 'ፈተናው እንደ ረቂቅ ተቀምጧል።'
+            : 'Examination saved as draft for instructor review.',
+      );
+    } catch (err: unknown) {
+      setExamError(err instanceof Error ? err.message : 'Unable to save examination.');
+    } finally {
+      setSavingExam(false);
+    }
+  }
+
+  async function handlePublishSavedExam(exam: Examination) {
+    if (!userProfile || !canManageMaterials || updatingExamId) return;
+    setUpdatingExamId(exam.id);
+    setExamError(null);
+    try {
+      await updateExaminationStatus(userProfile, exam.id, 'published');
+      setSavedExams((prev) => prev.map((e) => (e.id === exam.id ? { ...e, status: 'published' } : e)));
+      setExamPersistMessage(
+        language === 'am' ? `"${exam.title}" ለተማሪዎች ታትሟል።` : `Published "${exam.title}" to enrolled students.`,
+      );
+    } catch (err: unknown) {
+      setExamError(err instanceof Error ? err.message : 'Unable to publish examination.');
+    } finally {
+      setUpdatingExamId(null);
+    }
+  }
+
+  async function handleCheckExamAnswers() {
+    setShowExamResults(true);
+    if (!isAuthenticated || !currentUserUid || !isEnrolled || questions.length === 0) return;
+
+    const correctCount = questions.filter((q) => selectedAnswers[q.id] === q.correctAnswer).length;
+    const scorePct = Math.round((correctCount / questions.length) * 100);
+    try {
+      const existing = await getStudentLearningProgress(currentUserUid, course.id);
+      await upsertLearningProgress(currentUserUid, course.id, course.universityId, {
+        masteryScore: existing ? Math.round((existing.masteryScore + scorePct) / 2) : scorePct,
+        completedModules: existing?.completedModules ?? courseMaterials.length,
+        examsTaken: (existing?.examsTaken ?? 0) + 1,
+      });
+    } catch {
+      // Non-blocking progress sync
     }
   }
 
@@ -1008,6 +1238,62 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                 </div>
               )}
 
+              {examPersistMessage && (
+                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200">
+                  {examPersistMessage}
+                </div>
+              )}
+
+              {canUseAiEndpoints && (loadingSavedExams || savedExams.length > 0) && (
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <span className="inline-flex items-center gap-1.5">
+                      <BookmarkCheck className="w-3.5 h-3.5 text-[#0D9488]" aria-hidden="true" />
+                      <span>
+                        {language === 'am' ? 'የተቀመጡ የኮርስ ፈተናዎች' : 'Saved Course Examinations'}
+                      </span>
+                    </span>
+                    {loadingSavedExams && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {savedExams.map((exam) => (
+                      <div key={exam.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">{exam.title}</div>
+                          <div className="text-slate-500 dark:text-slate-400">
+                            {exam.difficulty} · {exam.questions.length} questions · {exam.status}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {canManageMaterials && exam.status !== 'published' && (
+                            <button
+                              type="button"
+                              disabled={updatingExamId === exam.id}
+                              onClick={() => handlePublishSavedExam(exam)}
+                              className="px-2.5 py-1 font-medium bg-[#0D9488] hover:bg-[#0f766e] disabled:opacity-50 text-white rounded-md cursor-pointer"
+                            >
+                              {updatingExamId === exam.id ? 'Publishing...' : 'Publish'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExamTitle(exam.title);
+                              setQuestions(exam.questions);
+                              setSelectedAnswers({});
+                              setShowExamResults(false);
+                            }}
+                            className="px-2.5 py-1 font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-md cursor-pointer"
+                          >
+                            {language === 'am' ? 'ክፈት' : 'Open'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {questions.length === 0 ? (
                 <div className="p-10 text-center border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-500">
                   <BookOpen className="w-8 h-8 mx-auto mb-2 text-slate-400" />
@@ -1015,13 +1301,35 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <h3 className="font-display text-lg font-semibold">{examTitle}</h3>
-                    {showExamResults && (
-                      <span className="text-sm font-semibold text-[#0D9488] tabular-nums">
-                        Score: {examScore} / {questions.length}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canManageMaterials && isAuthenticated && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={savingExam}
+                            onClick={() => handleSaveGeneratedExam('draft')}
+                            className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg transition-colors cursor-pointer"
+                          >
+                            {language === 'am' ? 'እንደ ረቂቅ አስቀምጥ' : 'Save Draft'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingExam}
+                            onClick={() => handleSaveGeneratedExam('published')}
+                            className="px-3 py-1.5 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
+                          >
+                            {language === 'am' ? 'አስቀምጥና አሳትም' : 'Save & Publish'}
+                          </button>
+                        </>
+                      )}
+                      {showExamResults && (
+                        <span className="text-sm font-semibold text-[#0D9488] tabular-nums">
+                          Score: {examScore} / {questions.length}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   {questions.map((q, idx) => (
                     <div
@@ -1071,7 +1379,7 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      onClick={() => setShowExamResults(true)}
+                      onClick={handleCheckExamAnswers}
                       className="px-5 py-2.5 text-sm font-medium bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-lg transition-colors cursor-pointer"
                     >
                       Check Answers

@@ -112,20 +112,38 @@
       },
       "required": ["courseId", "universityId", "title", "type", "contentText", "pageCount", "authorUid", "createdAt"]
     },
+    "MaterialChunk": {
+      "title": "MaterialChunk",
+      "description": "Page-indexed semantic text chunk derived from LearningMaterial for course-isolated RAG.",
+      "type": "object",
+      "properties": {
+        "materialId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chunkIndex": { "type": "integer" },
+        "pageNumber": { "type": "integer" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2500 },
+        "keywords": { "type": "array", "description": "Up to 20 indexed bilingual terms." },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["materialId", "courseId", "universityId", "chunkIndex", "pageNumber", "content", "keywords", "authorUid", "createdAt"]
+    },
     "Conversation": {
       "title": "Conversation",
-      "description": "AI Tutor conversation thread scoped to a user and course.",
+      "description": "AI Tutor conversation thread scoped to a user, university, and course.",
       "type": "object",
       "properties": {
         "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "agentType": { "type": "string", "enum": ["tutor", "document", "exam", "recommendation", "research", "teacher_assistant"] },
         "language": { "type": "string", "enum": ["en", "am", "om", "ti"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userUid", "courseId", "agentType", "language", "title", "createdAt", "updatedAt"]
+      "required": ["userUid", "courseId", "universityId", "agentType", "language", "title", "createdAt", "updatedAt"]
     },
     "Message": {
       "title": "Message",
@@ -158,6 +176,90 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["courseId", "universityId", "title", "difficulty", "language", "status", "createdByUid", "questionsJson", "createdAt", "updatedAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Course coursework assignment authored by an instructor or university admin.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "titleAm": { "type": "string", "maxLength": 180 },
+        "instructions": { "type": "string", "minLength": 2, "maxLength": 5000 },
+        "dueDateIso": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "maxPoints": { "type": "integer" },
+        "status": { "type": "string", "enum": ["published", "draft", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "universityId", "teacherUid", "title", "instructions", "dueDateIso", "maxPoints", "status", "createdAt", "updatedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Student coursework submission and instructor grade/feedback record.",
+      "type": "object",
+      "properties": {
+        "assignmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "score": { "type": "integer" },
+        "feedback": { "type": "string", "maxLength": 2000 },
+        "gradedByUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["submitted", "graded"] },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assignmentId", "courseId", "universityId", "studentUid", "studentName", "content", "status", "submittedAt", "updatedAt"]
+    },
+    "LearningProgress": {
+      "title": "LearningProgress",
+      "description": "Student mastery tracking per enrolled course.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "masteryScore": { "type": "integer" },
+        "completedModules": { "type": "integer" },
+        "examsTaken": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "courseId", "universityId", "masteryScore", "completedModules", "examsTaken", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Private academic notification targeted to an individual user.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universityId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["enrollment", "assignment", "grade", "exam", "system"] },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "title", "body", "type", "isRead", "createdAt"]
+    },
+    "AiUsageRecord": {
+      "title": "AiUsageRecord",
+      "description": "Token usage and agent telemetry scoped by user, course, and institution.",
+      "type": "object",
+      "properties": {
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universityId": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "modelName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "estimatedTokens": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userUid", "courseId", "agentType", "modelName", "estimatedTokens", "createdAt"]
     },
     "AuditLog": {
       "title": "AuditLog",
@@ -201,6 +303,10 @@
       "schema": { "$ref": "#/entities/LearningMaterial" },
       "description": "Course lecture materials and grounded RAG sources."
     },
+    "/materialChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MaterialChunk" },
+      "description": "Page-indexed semantic text chunks for course-isolated retrieval."
+    },
     "/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/Conversation" },
       "description": "Private user AI Tutor conversations."
@@ -212,6 +318,26 @@
     "/exams/{examId}": {
       "schema": { "$ref": "#/entities/Examination" },
       "description": "Course examinations requiring teacher/admin approval before publishing."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Course assignments authored by university teachers or admins."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student coursework submissions and instructor grades."
+    },
+    "/learningProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/LearningProgress" },
+      "description": "Per-course student mastery and module completion progress."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Private academic notifications per user."
+    },
+    "/aiUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/AiUsageRecord" },
+      "description": "AI token consumption records for tenant and platform analytics."
     },
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
