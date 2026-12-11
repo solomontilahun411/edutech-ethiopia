@@ -4,6 +4,7 @@ import {
   Building2,
   ClipboardList,
   Database,
+  FileText,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -20,6 +21,7 @@ import type {
   Department,
   Enrollment,
   LanguageCode,
+  LearningMaterial,
   University,
   UserProfile,
   UserRole,
@@ -38,6 +40,7 @@ import {
   validateUniversityInput,
 } from '../lib/academicRules';
 import { getCopy, LANGUAGES } from '../lib/i18n';
+import { getUniversityCampusVisual } from '../lib/campusImages';
 
 export type WorkspaceTab =
   | 'overview'
@@ -56,6 +59,7 @@ interface WorkspacePortalProps {
   universities: University[];
   departments: Department[];
   courses: Course[];
+  materials: LearningMaterial[];
   enrollments: Enrollment[];
   usersList: UserProfile[];
   auditLogs: AuditLogEntry[];
@@ -78,7 +82,7 @@ interface WorkspacePortalProps {
   onCreateCourse: (payload: Omit<Course, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onEnrollCourse: (course: Course) => Promise<void>;
   onUpdateUserRole: (uid: string, role: UserRole, status: 'active' | 'pending' | 'suspended') => Promise<void>;
-  onOpenCourse: (course: Course) => void;
+  onOpenCourse: (course: Course, tab?: 'tutor' | 'materials' | 'exam') => void;
   onSeedCatalog: () => Promise<void>;
 }
 
@@ -90,6 +94,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   universities,
   departments,
   courses,
+  materials,
   enrollments,
   usersList,
   auditLogs,
@@ -117,6 +122,8 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   const [deptUnivFilter, setDeptUnivFilter] = useState('all');
   const [deptCollegeFilter, setDeptCollegeFilter] = useState('all');
   const [busyAction, setBusyAction] = useState(false);
+  const [failedCampusImgs, setFailedCampusImgs] = useState<Record<string, boolean>>({});
+  const [showAllOverviewCampuses, setShowAllOverviewCampuses] = useState(false);
 
   // University Form State
   const [uName, setUName] = useState('');
@@ -578,6 +585,100 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                 })}
               </div>
             </div>
+
+            {/* Ethiopian Partner University Campuses Visual Showcase */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-semibold">
+                    {language === 'am' ? 'የኢትዮጵያ ዩኒቨርሲቲ ካምፓሶች' : 'Ethiopian Partner University Campuses'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {language === 'am'
+                      ? 'የአባል ዩኒቨርሲቲዎች ካምፓስ ገጽታ — ኮርሶችን ለማየት አንዱን ይምረጡ።'
+                      : 'Explore active Ethiopian university campuses and jump directly into their courses.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('universities')}
+                  className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer"
+                >
+                  {language === 'am' ? 'ሁሉንም ዩኒቨርሲቲዎች እይ →' : 'View All Universities →'}
+                </button>
+              </div>
+              {(() => {
+                const photoUnivs = universities.filter((u) => Boolean(getUniversityCampusVisual(u)));
+                const visiblePhotoUnivs = showAllOverviewCampuses ? photoUnivs : photoUnivs.slice(0, 8);
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {visiblePhotoUnivs.map((u) => {
+                        const campusVisual = getUniversityCampusVisual(u)!;
+                        const showPhoto = !failedCampusImgs[u.id];
+                        const courseCount = courses.filter((c) => c.universityId === u.id).length;
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => {
+                              setUnivFilter(u.id);
+                              setActiveTab('courses');
+                            }}
+                            className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 overflow-hidden hover:border-[#0D9488] transition-colors cursor-pointer flex flex-col"
+                          >
+                            <div className="aspect-[16/10] w-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              {showPhoto ? (
+                                <img
+                                  src={campusVisual.src}
+                                  alt={campusVisual.alt}
+                                  loading="lazy"
+                                  onError={() => setFailedCampusImgs((prev) => ({ ...prev, [u.id]: true }))}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <div className="w-full h-full bg-gradient-to-br from-[#0F2D52] to-[#0D9488] flex items-center justify-center text-white font-mono-tabular font-bold">
+                                  {u.code}
+                                </div>
+                              )}
+                            </div>
+                            <div className="p-3">
+                              <div className="flex items-center justify-between text-xs text-slate-500 font-mono-tabular">
+                                <span className="font-semibold text-[#0F2D52] dark:text-slate-200">{u.code}</span>
+                                <span>{courseCount} {language === 'am' ? 'ኮርስ' : 'Courses'}</span>
+                              </div>
+                              <div className="font-display text-xs font-semibold text-slate-900 dark:text-white mt-1 truncate">
+                                {language === 'am' && u.nameAm ? u.nameAm : u.name}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                {u.city}, {u.region}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {photoUnivs.length > 8 && (
+                      <div className="flex justify-center pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAllOverviewCampuses((v) => !v)}
+                          className="px-4 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          {showAllOverviewCampuses
+                            ? language === 'am'
+                              ? 'ጥቂት ካምፓሶችን አሳይ'
+                              : 'Show Fewer Campuses'
+                            : language === 'am'
+                              ? `ሁሉንም ${photoUnivs.length} ካምፓሶች አሳይ`
+                              : `Show All ${photoUnivs.length} Campuses`}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
           </div>
         )}
 
@@ -684,6 +785,72 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                 </button>
               </form>
             )}
+
+            {/* Visual Campus Cards Directory */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {universities
+                .filter((u) => Boolean(getUniversityCampusVisual(u)))
+                .map((u) => {
+                  const campusVisual = getUniversityCampusVisual(u)!;
+                  const showPhoto = !failedCampusImgs[u.id];
+                  const deptCount = departments.filter((d) => d.universityId === u.id).length;
+                  const courseCount = courses.filter((c) => c.universityId === u.id).length;
+                  return (
+                    <div
+                      key={u.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="aspect-[16/9] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden border-b border-slate-100 dark:border-slate-800">
+                          {showPhoto ? (
+                            <img
+                              src={campusVisual.src}
+                              alt={campusVisual.alt}
+                              loading="lazy"
+                              onError={() => setFailedCampusImgs((prev) => ({ ...prev, [u.id]: true }))}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-gradient-to-br from-[#0F2D52] to-[#0D9488] flex items-center justify-center text-white font-mono-tabular text-lg font-bold">
+                              {u.code}
+                            </div>
+                          )}
+                        </div>
+                        <div className="p-4">
+                          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                            <span className="font-mono-tabular font-semibold text-[#0F2D52] dark:text-slate-200">
+                              {u.code}
+                            </span>
+                            <span className="capitalize text-[#0D9488] font-medium">{u.status}</span>
+                          </div>
+                          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white mt-1">
+                            {language === 'am' && u.nameAm ? u.nameAm : u.name}
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {language === 'am' ? campusVisual.captionAm : campusVisual.caption} · {u.city}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                        <span className="tabular-nums">
+                          {deptCount} {language === 'am' ? 'ክፍሎች' : 'Depts'} · {courseCount}{' '}
+                          {language === 'am' ? 'ኮርሶች' : 'Courses'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUnivFilter(u.id);
+                            setActiveTab('courses');
+                          }}
+                          className="font-medium text-[#0D9488] hover:underline cursor-pointer"
+                        >
+                          {language === 'am' ? 'ኮርሶችን እይ' : 'Open Courses'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
 
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -1106,6 +1273,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                 const univ = univMap.get(course.universityId);
                 const dept = deptMap.get(course.departmentId);
                 const enrolled = enrolledIds.has(course.id);
+                const matCount = materials.filter((m) => m.courseId === course.id).length;
                 return (
                   <div
                     key={course.id}
@@ -1122,19 +1290,31 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                         {course.description || 'Structured university course module.'}
                       </p>
                     </div>
-                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenCourse(course)}
-                        className="px-3 py-1.5 text-xs font-medium bg-[#0F2D52] text-white rounded-lg hover:bg-[#163d6e] cursor-pointer"
-                      >
-                        {t.openCourseAction}
-                      </button>
+                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenCourse(course, 'tutor')}
+                          className="px-3 py-1.5 text-xs font-medium bg-[#0F2D52] text-white rounded-lg hover:bg-[#163d6e] cursor-pointer whitespace-nowrap"
+                        >
+                          {t.openCourseAction}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCourse(course, 'materials')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-[#0D9488]" aria-hidden="true" />
+                          <span>
+                            {t.manageMaterialsAction} ({matCount})
+                          </span>
+                        </button>
+                      </div>
                       <button
                         type="button"
                         onClick={() => onEnrollCourse(course)}
                         disabled={enrolled}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg ${
+                        className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap ${
                           enrolled
                             ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40'
                             : 'border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer'

@@ -64,6 +64,10 @@ export const COPY = {
     generateExam: 'Generate Practice Exam',
     auditHeading: 'Platform Security & Administrative Audit Trail',
     emptyCatalog: 'No matching courses found for the selected university or filter.',
+    uploadMaterialAction: 'Upload Lecture Note / PDF',
+    manageMaterialsAction: 'Materials',
+    saveMaterialAction: 'Save Material to Course',
+    extractingDocument: 'Extracting text from PDF...',
   },
   am: {
     brand: 'EduTech Ethiopia',
@@ -121,6 +125,10 @@ export const COPY = {
     generateExam: 'የልምምድ ፈተና አዘጋጅ',
     auditHeading: 'የመድረክ ደህንነት እና የአስተዳደር ኦዲት መዝገብ',
     emptyCatalog: 'ለተመረጠው ዩኒቨርሲቲ ወይም ማጣሪያ ምንም ኮርስ አልተገኘም።',
+    uploadMaterialAction: 'የትምህርት ሰነድ / PDF ጫን',
+    manageMaterialsAction: 'ሰነዶች',
+    saveMaterialAction: 'ሰነዱን ወደ ኮርሱ አስቀምጥ',
+    extractingDocument: 'ከPDF ጽሑፍ በማውጣት ላይ...',
   },
 } as const;
 

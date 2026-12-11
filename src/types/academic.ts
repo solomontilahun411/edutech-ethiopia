@@ -95,7 +95,7 @@ export interface TutorMessage {
   agentUsed?: string;
   content: string;
   citations?: string[];
-  evaluationStatus?: string;
+  evaluationStatus?: 'verified' | 'revised' | 'needs_review' | 'pending_review';
   followUpPrompts?: string[];
   createdAt?: string;
 }
@@ -112,6 +112,7 @@ export interface ExamQuestion {
 export interface Examination {
   id: string;
   courseId: string;
+  universityId: string;
   title: string;
   difficulty: 'introductory' | 'intermediate' | 'advanced';
   language: 'en' | 'am';

@@ -30,20 +30,53 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
+    function currentUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
     function currentUserRole() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+      return currentUserData().role;
+    }
+
+    function currentUserUniversityId() {
+      return ('universityId' in currentUserData()) ? currentUserData().universityId : '';
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && hasUserProfile() && currentUserData().status == 'active';
     }
 
     function isSuperAdmin() {
-      return isBootstrappedSuperAdmin() || (isSignedIn() && hasUserProfile() && currentUserRole() == 'super_admin');
+      return isBootstrappedSuperAdmin() || (isActiveUser() && currentUserRole() == 'super_admin');
     }
 
-    function isAdmin() {
-      return isSuperAdmin() || (isSignedIn() && hasUserProfile() && currentUserRole() == 'admin');
+    function isUniversityAdmin(universityId) {
+      return isSuperAdmin()
+        || (
+          isActiveUser()
+          && currentUserRole() == 'admin'
+          && universityId is string
+          && universityId.size() >= 1
+          && currentUserUniversityId() == universityId
+        );
     }
 
-    function isTeacher() {
-      return isAdmin() || (isSignedIn() && hasUserProfile() && currentUserRole() == 'teacher');
+    function isUniversityTeacher(universityId) {
+      return isUniversityAdmin(universityId)
+        || (
+          isActiveUser()
+          && currentUserRole() == 'teacher'
+          && universityId is string
+          && universityId.size() >= 1
+          && currentUserUniversityId() == universityId
+        );
+    }
+
+    function isEnrolledInCourse(courseId) {
+      return isActiveUser()
+        && isValidId(courseId)
+        && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId))
+        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId)).data.status == 'active';
     }
 
     function isOwner(uid) {
@@ -163,14 +196,15 @@ service cloud.firestore {
         && (!('agentUsed' in data) || (data.agentUsed is string && data.agentUsed.size() <= 64))
         && data.content is string && data.content.size() >= 1 && data.content.size() <= 12000
         && (!('citations' in data) || (data.citations is string && data.citations.size() <= 2000))
-        && (!('evaluationStatus' in data) || data.evaluationStatus in ['verified', 'revised', 'pending_review'])
+        && (!('evaluationStatus' in data) || data.evaluationStatus in ['verified', 'revised', 'needs_review', 'pending_review'])
         && data.createdAt is timestamp;
     }
 
     function isValidExamination(data) {
-      return data.keys().hasAll(['courseId', 'title', 'difficulty', 'language', 'status', 'createdByUid', 'questionsJson', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['courseId', 'title', 'difficulty', 'language', 'status', 'createdByUid', 'questionsJson', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['courseId', 'universityId', 'title', 'difficulty', 'language', 'status', 'createdByUid', 'questionsJson', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['courseId', 'universityId', 'title', 'difficulty', 'language', 'status', 'createdByUid', 'questionsJson', 'createdAt', 'updatedAt'])
         && isValidId(data.courseId)
+        && isValidId(data.universityId)
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
         && data.difficulty in ['introductory', 'intermediate', 'advanced']
         && data.language in ['en', 'am']
@@ -186,8 +220,8 @@ service cloud.firestore {
         && data.keys().hasOnly(['actorUid', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'details', 'createdAt'])
         && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
-        && data.actorRole is string && data.actorRole.size() >= 2 && data.actorRole.size() <= 32
-        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.actorRole in ['student', 'teacher', 'admin', 'super_admin']
+        && data.action is string && data.action.matches('^[A-Z0-9_]{3,80}$')
         && data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 60
         && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
         && data.details is string && data.details.size() <= 500
@@ -199,27 +233,46 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(uid) && (
+        isOwner(uid)
+        || isSuperAdmin()
+        || (isActiveUser() && currentUserRole() == 'admin' && ('universityId' in existing()) && existing().universityId == currentUserUniversityId() && currentUserUniversityId().size() >= 1)
+      );
+      allow list: if isSuperAdmin()
+        || (isActiveUser() && currentUserRole() == 'admin' && ('universityId' in resource.data) && resource.data.universityId == currentUserUniversityId() && currentUserUniversityId().size() >= 1);
       allow create: if isValidId(uid)
         && isSignedIn()
         && isValidUserProfile(incoming(), uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (isBootstrappedSuperAdmin() && isOwner(uid) && incoming().role == 'super_admin')
+          (isBootstrappedSuperAdmin() && isOwner(uid) && incoming().role == 'super_admin' && incoming().status == 'active')
           || (isOwner(uid) && incoming().role == 'student' && incoming().status == 'active')
         );
       allow update: if isValidId(uid)
         && isSignedIn()
         && isValidUserProfile(incoming(), uid)
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'universityId', 'departmentId', 'preferredLanguage', 'displayName', 'updatedAt']))
-          || (isAdmin() && existing().role != 'super_admin' && incoming().role in ['student', 'teacher', 'admin'] && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'universityId', 'departmentId', 'updatedAt']))
-          || (isOwner(uid) && incoming().role == existing().role && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'requestedRole', 'universityId', 'departmentId', 'preferredLanguage', 'updatedAt']))
+          || (
+            ('universityId' in existing())
+            && isUniversityAdmin(existing().universityId)
+            && existing().role != 'super_admin'
+            && incoming().role in ['student', 'teacher', 'admin']
+            && ('universityId' in incoming())
+            && incoming().universityId == existing().universityId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'departmentId', 'updatedAt'])
+          )
+          || (
+            isOwner(uid)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'requestedRole', 'universityId', 'departmentId', 'preferredLanguage', 'updatedAt'])
+          )
         );
       allow delete: if isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
     }
@@ -228,13 +281,13 @@ service cloud.firestore {
       allow get: if isValidId(universityId) && isSignedIn();
       allow list: if isSignedIn();
       allow create: if isValidId(universityId)
-        && isAdmin()
+        && isSuperAdmin()
         && isValidUniversity(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(universityId)
-        && isAdmin()
+        && isUniversityAdmin(universityId)
         && isValidUniversity(incoming())
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
@@ -247,101 +300,114 @@ service cloud.firestore {
       allow get: if isValidId(departmentId) && isSignedIn();
       allow list: if isSignedIn();
       allow create: if isValidId(departmentId)
-        && isAdmin()
         && isValidDepartment(incoming())
-        && exists(/databases/$(database)/documents/universities/$(incoming().universityId))
+        && isUniversityAdmin(incoming().universityId)
+        && existsAfter(/databases/$(database)/documents/universities/$(incoming().universityId))
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(departmentId)
-        && isAdmin()
         && isValidDepartment(incoming())
+        && isUniversityAdmin(existing().universityId)
         && incoming().universityId == existing().universityId
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['college', 'collegeAm', 'name', 'nameAm', 'code', 'headName', 'status', 'updatedAt']);
-      allow delete: if isValidId(departmentId) && isAdmin();
+      allow delete: if isValidId(departmentId) && isUniversityAdmin(existing().universityId);
     }
 
     match /courses/{courseId} {
       allow get: if isValidId(courseId) && isSignedIn();
       allow list: if isSignedIn();
       allow create: if isValidId(courseId)
-        && isTeacher()
         && isValidCourse(incoming())
-        && exists(/databases/$(database)/documents/universities/$(incoming().universityId))
-        && exists(/databases/$(database)/documents/departments/$(incoming().departmentId))
-        && (isAdmin() || incoming().instructorUid == request.auth.uid)
+        && isUniversityTeacher(incoming().universityId)
+        && existsAfter(/databases/$(database)/documents/universities/$(incoming().universityId))
+        && existsAfter(/databases/$(database)/documents/departments/$(incoming().departmentId))
+        && getAfter(/databases/$(database)/documents/departments/$(incoming().departmentId)).data.universityId == incoming().universityId
+        && (isUniversityAdmin(incoming().universityId) || incoming().instructorUid == request.auth.uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(courseId)
-        && isTeacher()
         && isValidCourse(incoming())
-        && (isAdmin() || existing().instructorUid == request.auth.uid)
+        && isUniversityTeacher(existing().universityId)
+        && (isUniversityAdmin(existing().universityId) || existing().instructorUid == request.auth.uid)
         && incoming().universityId == existing().universityId
         && incoming().departmentId == existing().departmentId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'title', 'titleAm', 'description', 'descriptionAm', 'credits', 'semester', 'instructorUid', 'instructorName', 'status', 'updatedAt']);
-      allow delete: if isValidId(courseId) && isAdmin();
+      allow delete: if isValidId(courseId) && isUniversityAdmin(existing().universityId);
     }
 
     match /enrollments/{enrollmentId} {
-      allow get: if isValidId(enrollmentId) && isSignedIn() && (existing().studentUid == request.auth.uid || isTeacher());
-      allow list: if isSignedIn() && (resource.data.studentUid == request.auth.uid || isTeacher());
+      allow get: if isValidId(enrollmentId) && isSignedIn() && (existing().studentUid == request.auth.uid || isUniversityTeacher(existing().universityId));
+      allow list: if isSignedIn() && (resource.data.studentUid == request.auth.uid || isUniversityTeacher(resource.data.universityId));
       allow create: if isValidId(enrollmentId)
-        && isSignedIn()
+        && isActiveUser()
         && isValidEnrollment(incoming())
+        && enrollmentId == (request.auth.uid + '_' + incoming().courseId)
         && incoming().studentUid == request.auth.uid
         && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+        && get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.universityId == incoming().universityId
         && incoming().enrolledAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(enrollmentId)
-        && isSignedIn()
+        && isActiveUser()
         && isValidEnrollment(incoming())
-        && (existing().studentUid == request.auth.uid || isTeacher())
+        && (existing().studentUid == request.auth.uid || isUniversityTeacher(existing().universityId))
         && incoming().studentUid == existing().studentUid
         && incoming().courseId == existing().courseId
         && incoming().universityId == existing().universityId
         && incoming().enrolledAt == existing().enrolledAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'updatedAt']);
-      allow delete: if isValidId(enrollmentId) && (isAdmin() || existing().studentUid == request.auth.uid);
+      allow delete: if isValidId(enrollmentId) && (isUniversityAdmin(existing().universityId) || existing().studentUid == request.auth.uid);
     }
 
     match /materials/{materialId} {
-      allow get: if isValidId(materialId) && isSignedIn();
-      allow list: if isSignedIn();
+      allow get: if isValidId(materialId) && isSignedIn() && (
+        isUniversityTeacher(existing().universityId)
+        || isEnrolledInCourse(existing().courseId)
+      );
+      allow list: if isSignedIn() && (
+        isUniversityTeacher(resource.data.universityId)
+        || exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + resource.data.courseId))
+      );
       allow create: if isValidId(materialId)
-        && isTeacher()
         && isValidMaterial(incoming())
-        && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+        && isUniversityTeacher(incoming().universityId)
+        && existsAfter(/databases/$(database)/documents/courses/$(incoming().courseId))
+        && getAfter(/databases/$(database)/documents/courses/$(incoming().courseId)).data.universityId == incoming().universityId
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time;
       allow update: if isValidId(materialId)
-        && isTeacher()
         && isValidMaterial(incoming())
-        && (isAdmin() || existing().authorUid == request.auth.uid)
+        && isUniversityTeacher(existing().universityId)
+        && (isUniversityAdmin(existing().universityId) || existing().authorUid == request.auth.uid)
         && incoming().courseId == existing().courseId
         && incoming().universityId == existing().universityId
         && incoming().authorUid == existing().authorUid
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'titleAm', 'type', 'contentText', 'pageCount']);
-      allow delete: if isValidId(materialId) && (isAdmin() || existing().authorUid == request.auth.uid);
+      allow delete: if isValidId(materialId) && (
+        isUniversityAdmin(existing().universityId)
+        || (isUniversityTeacher(existing().universityId) && existing().authorUid == request.auth.uid)
+      );
     }
 
     match /conversations/{conversationId} {
       allow get: if isValidId(conversationId) && isSignedIn() && existing().userUid == request.auth.uid;
       allow list: if isSignedIn() && resource.data.userUid == request.auth.uid;
       allow create: if isValidId(conversationId)
-        && isSignedIn()
+        && isActiveUser()
         && isValidConversation(incoming())
         && incoming().userUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(conversationId)
-        && isSignedIn()
+        && isActiveUser()
         && existing().userUid == request.auth.uid
         && isValidConversation(incoming())
         && incoming().userUid == existing().userUid
@@ -356,7 +422,7 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/conversations/$(conversationId)).data.userUid == request.auth.uid;
         allow list: if isValidId(conversationId) && isSignedIn()
           && get(/databases/$(database)/documents/conversations/$(conversationId)).data.userUid == request.auth.uid;
-        allow create: if isValidId(conversationId) && isValidId(messageId) && isSignedIn()
+        allow create: if isValidId(conversationId) && isValidId(messageId) && isActiveUser()
           && get(/databases/$(database)/documents/conversations/$(conversationId)).data.userUid == request.auth.uid
           && isValidMessage(incoming())
           && incoming().createdAt == request.time;
@@ -364,35 +430,47 @@ service cloud.firestore {
     }
 
     match /exams/{examId} {
-      allow get: if isValidId(examId) && isSignedIn() && (existing().status == 'published' || isTeacher());
-      allow list: if isSignedIn() && (resource.data.status == 'published' || isTeacher());
+      allow get: if isValidId(examId) && isSignedIn() && (
+        isUniversityTeacher(existing().universityId)
+        || (existing().status == 'published' && isEnrolledInCourse(existing().courseId))
+      );
+      allow list: if isSignedIn() && (
+        isUniversityTeacher(resource.data.universityId)
+        || (resource.data.status == 'published' && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + resource.data.courseId)))
+      );
       allow create: if isValidId(examId)
-        && isSignedIn()
         && isValidExamination(incoming())
+        && isUniversityTeacher(incoming().universityId)
         && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+        && get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.universityId == incoming().universityId
         && incoming().createdByUid == request.auth.uid
-        && (incoming().status == 'draft' || isTeacher())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(examId)
-        && isTeacher()
         && isValidExamination(incoming())
-        && (isAdmin() || existing().createdByUid == request.auth.uid)
+        && isUniversityTeacher(existing().universityId)
+        && (isUniversityAdmin(existing().universityId) || existing().createdByUid == request.auth.uid)
         && incoming().courseId == existing().courseId
+        && incoming().universityId == existing().universityId
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'difficulty', 'language', 'status', 'questionsJson', 'updatedAt']);
-      allow delete: if isValidId(examId) && (isAdmin() || existing().createdByUid == request.auth.uid);
+      allow delete: if isValidId(examId) && (
+        isUniversityAdmin(existing().universityId)
+        || (isUniversityTeacher(existing().universityId) && existing().createdByUid == request.auth.uid)
+      );
     }
 
     match /auditLogs/{logId} {
       allow get: if isValidId(logId) && isSuperAdmin();
       allow list: if isSuperAdmin();
       allow create: if isValidId(logId)
-        && isSignedIn()
+        && isActiveUser()
         && isValidAuditLog(incoming())
         && incoming().actorUid == request.auth.uid
+        && incoming().actorRole == currentUserRole()
+        && incoming().actorEmail == request.auth.token.email
         && incoming().createdAt == request.time;
     }
   }

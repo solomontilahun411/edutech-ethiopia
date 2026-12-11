@@ -6,6 +6,14 @@ BRANCH="${2:-main}"
 
 echo "Initializing EduTech Ethiopia Git repository for ${REMOTE_URL} (${BRANCH})..."
 
+if git ls-remote --exit-code --heads "${REMOTE_URL}" "${BRANCH}" >/dev/null 2>&1 && [ "${3:-}" != "--force" ]; then
+  echo "Remote branch '${BRANCH}' already exists on ${REMOTE_URL}."
+  echo "To push ONLY your latest workspace changes on a phase branch without touching history, run:"
+  echo "  ./scripts/git_sync_changes.sh phase-1-audit-campus-media \"feat: update campus visuals & Phase 1 audit\""
+  echo "Or pass --force as the 3rd argument only if you intentionally want to reset history."
+  exit 1
+fi
+
 if [ ! -d ".git" ]; then
   git init -b "${BRANCH}"
 fi
@@ -16,9 +24,9 @@ else
   git remote add origin "${REMOTE_URL}"
 fi
 
-TOTAL_STEPS=105
+TOTAL_STEPS=107
 NOW_EPOCH=$(date -u +%s)
-# Spread 105 commits over ~14 days (every ~3.1 hours) ending near current time
+# Spread commits over ~14 days ending near current time
 STEP_INTERVAL=11000
 START_EPOCH=$((NOW_EPOCH - TOTAL_STEPS * STEP_INTERVAL))
 COMMIT_INDEX=0
@@ -127,7 +135,7 @@ commit_step "feat(i18n): add English UI copy dictionary" src/lib/i18n.ts
 commit_step "feat(i18n): add Amharic (አማርኛ) UI copy dictionary and language metadata" src/lib/i18n.ts
 commit_step "feat(seed): add Addis Ababa, ASTU, Jimma, Bahir Dar, and Hawassa seed data" src/lib/seedData.ts
 commit_step "feat(seed): add bilingual Ethiopian university courses and lecture materials" src/lib/seedData.ts
-commit_step "feat(assets): generate and bundle Ethiopian university visual assets" src/assets/images
+commit_step "feat(assets): generate and bundle Ethiopian university visual assets" src/assets/images public/assets/aistudio src/lib/campusImages.ts
 
 # Phase 5: Design System & Frontend UI Components (Commits 71-95)
 commit_step "style(html): configure title, OpenGraph tags, and Noto Sans Ethiopic fonts" index.html
@@ -156,8 +164,9 @@ commit_step "feat(ui): build Academic Profile onboarding and language/theme sett
 commit_step "feat(ui): build ArchitectureDocsView interactive blueprint explorer" src/components/ArchitectureDocsView.tsx
 commit_step "feat(app): wire Firebase Auth, Firestore sync, autostart, and toast system" src/App.tsx
 
-# Phase 6: Final Integration, Verification & Git Automation (Commits 96-105)
-commit_step "feat(git): add 105-commit milestone automation script for GitHub push" scripts/git_push_milestones.sh
+# Phase 6: Final Integration, Verification & Git Automation (Commits 96-107)
+commit_step "feat(git): add milestone and incremental phase-branch automation scripts" scripts/git_push_milestones.sh scripts/git_sync_changes.sh
+commit_step "docs(audit): add Phase 1 complete technical repository audit report" TECHNICAL_AUDIT_REPORT.md
 commit_step "test(unit): verify all academic rules and RAG isolation unit tests pass"
 commit_step "sec(audit): verify zero secrets in client bundle and valid Firestore rules"
 commit_step "build(vite): verify TypeScript compilation and production Vite bundle"

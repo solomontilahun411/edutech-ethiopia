@@ -221,6 +221,17 @@ export const SEED_UNIVERSITIES: University[] = [
     status: 'pilot',
     createdBy: 'system',
   },
+  {
+    id: 'univ_uu',
+    name: 'Unity University',
+    nameAm: 'ዩኒቲ ዩኒቨርሲቲ',
+    code: 'UU',
+    region: 'Addis Ababa',
+    city: 'Addis Ababa',
+    website: 'https://www.uu.edu.et',
+    status: 'active',
+    createdBy: 'system',
+  },
 ];
 
 export const SEED_DEPARTMENTS: Department[] = [

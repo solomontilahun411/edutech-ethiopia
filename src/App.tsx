@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { auth, logOut, signInWithGoogle } from './lib/firebase';
+import { auth, logOut, signInWithGoogle, testConnection } from './lib/firebase';
 import {
   createCourseRecord,
   createDepartmentRecord,
+  createMaterialRecord,
   createUniversityRecord,
   deleteDepartmentRecord,
+  deleteMaterialRecord,
   enrollStudentInCourse,
   ensureUserProfile,
   listAuditLogsForSuperAdmin,
   listCourses,
   listDepartments,
-  listMaterials,
+  listMaterialsForUser,
   listStudentEnrollments,
   listUniversities,
   listUsersForAdmin,
@@ -19,6 +21,7 @@ import {
   updateOwnAcademicProfile,
   updateUserRoleByAdmin,
 } from './lib/firestoreService';
+import { canManageCourses, sanitizeMaterialPayload } from './lib/academicRules';
 import {
   SEED_COURSES,
   SEED_DEPARTMENTS,
@@ -75,6 +78,7 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
+  const [selectedCourseTab, setSelectedCourseTab] = useState<'tutor' | 'materials' | 'exam'>('tutor');
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const showToast = useCallback((text: string, kind: 'success' | 'error' = 'success') => {
@@ -88,27 +92,39 @@ export default function App() {
 
   const loadFirestoreCatalog = useCallback(async (profile: UserProfile) => {
     try {
-      const [univRows, deptRows, courseRows, matRows, enrollRows] = await Promise.all([
+      const [univRows, deptRows, courseRows, enrollRows] = await Promise.all([
         listUniversities(),
         listDepartments(),
         listCourses(),
-        listMaterials(),
         listStudentEnrollments(profile.uid),
       ]);
 
       if (univRows.length > 0) setUniversities(univRows);
       if (deptRows.length > 0) setDepartments(deptRows);
       if (courseRows.length > 0) setCourses(courseRows);
-      if (matRows.length > 0) setMaterials(matRows);
       setEnrollments(enrollRows);
 
+      const activeCourseIds = enrollRows
+        .filter((e) => e.status === 'active')
+        .map((e) => e.courseId);
+      const matRows = await listMaterialsForUser(profile, activeCourseIds);
+      if (courseRows.length > 0) {
+        setMaterials(matRows);
+      } else if (matRows.length > 0) {
+        setMaterials(matRows);
+      }
+
       if (profile.role === 'admin' || profile.role === 'super_admin') {
-        const users = await listUsersForAdmin();
+        const users = await listUsersForAdmin(profile);
         setUsersList(users);
+      } else {
+        setUsersList([]);
       }
       if (profile.role === 'super_admin') {
         const logs = await listAuditLogsForSuperAdmin();
         setAuditLogs(logs);
+      } else {
+        setAuditLogs([]);
       }
     } catch (err) {
       console.error('Failed to load Firestore catalog:', err);
@@ -120,6 +136,7 @@ export default function App() {
       setFirebaseUser(user);
       if (user) {
         try {
+          void testConnection();
           const profile = await ensureUserProfile({
             uid: user.uid,
             email: user.email,
@@ -136,6 +153,10 @@ export default function App() {
         }
       } else {
         setUserProfile(PREVIEW_USER);
+        setEnrollments([]);
+        setMaterials(SEED_MATERIALS);
+        setUsersList([PREVIEW_USER]);
+        setAuditLogs([]);
       }
     });
     return () => unsub();
@@ -148,6 +169,9 @@ export default function App() {
 
   const univMap = useMemo(() => new Map(universities.map((u) => [u.id, u])), [universities]);
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
+  const effectiveRole: UserRole = firebaseUser ? userProfile.role : previewRole;
+  const canManageMaterials = canManageCourses(effectiveRole);
+  const canDeleteAllMaterials = effectiveRole === 'admin' || effectiveRole === 'super_admin';
 
   async function handleSignIn() {
     try {
@@ -183,6 +207,16 @@ export default function App() {
             progressPercent: 0,
           },
         ]);
+        const updatedEnrolledIds = Array.from(
+          new Set([
+            ...enrollments.filter((e) => e.status === 'active').map((e) => e.courseId),
+            course.id,
+          ]),
+        );
+        const refreshedMaterials = await listMaterialsForUser(userProfile, updatedEnrolledIds);
+        if (refreshedMaterials.length > 0) {
+          setMaterials(refreshedMaterials);
+        }
         showToast(`Enrolled in ${course.code}.`);
       } catch (err: unknown) {
         showToast(err instanceof Error ? err.message : 'Enrollment failed.', 'error');
@@ -251,6 +285,29 @@ export default function App() {
       setCourses((prev) => [...prev, { id, ...payload }]);
       showToast(`Created course ${payload.code} (Preview).`);
     }
+  }
+
+  async function handleCreateMaterial(
+    payload: Omit<LearningMaterial, 'id' | 'authorUid' | 'createdAt'>,
+  ) {
+    const clean = sanitizeMaterialPayload(payload);
+    if (firebaseUser) {
+      const id = await createMaterialRecord(userProfile, clean);
+      setMaterials((prev) => [{ id, ...clean, authorUid: userProfile.uid }, ...prev]);
+      showToast(`Uploaded "${clean.title}".`);
+    } else {
+      const id = `mat_${Date.now().toString(36)}`;
+      setMaterials((prev) => [{ id, ...clean, authorUid: userProfile.uid }, ...prev]);
+      showToast(`Uploaded "${clean.title}" (Preview).`);
+    }
+  }
+
+  async function handleDeleteMaterial(materialId: string) {
+    if (firebaseUser) {
+      await deleteMaterialRecord(userProfile, materialId);
+    }
+    setMaterials((prev) => prev.filter((m) => m.id !== materialId));
+    showToast(firebaseUser ? 'Course material removed.' : 'Course material removed (Preview).');
   }
 
   async function handleSaveProfile(updates: {
@@ -327,7 +384,10 @@ export default function App() {
             onToggleDarkMode={() => setDarkMode((d) => !d)}
             onSignIn={handleSignIn}
             onEnterWorkspace={() => setActiveScreen('workspace')}
-            onOpenCourse={(course) => setSelectedCourse(course)}
+            onOpenCourse={(course) => {
+              setSelectedCourseTab('tutor');
+              setSelectedCourse(course);
+            }}
             onEnrollCourse={handleEnrollCourse}
           />
         )}
@@ -341,6 +401,7 @@ export default function App() {
             universities={universities}
             departments={departments}
             courses={courses}
+            materials={materials}
             enrollments={enrollments}
             usersList={usersList}
             auditLogs={auditLogs}
@@ -357,7 +418,10 @@ export default function App() {
             onCreateCourse={handleCreateCourse}
             onEnrollCourse={handleEnrollCourse}
             onUpdateUserRole={handleUpdateUserRole}
-            onOpenCourse={(course) => setSelectedCourse(course)}
+            onOpenCourse={(course, tab = 'tutor') => {
+              setSelectedCourseTab(tab);
+              setSelectedCourse(course);
+            }}
             onSeedCatalog={handleSeedCatalog}
           />
         )}
@@ -376,7 +440,15 @@ export default function App() {
             department={deptMap.get(selectedCourse.departmentId)}
             materials={materials}
             language={language}
+            isAuthenticated={Boolean(firebaseUser)}
             isEnrolled={enrolledCourseIds.has(selectedCourse.id)}
+            initialTab={selectedCourseTab}
+            canManageMaterials={canManageMaterials}
+            canDeleteAllMaterials={canDeleteAllMaterials}
+            currentUserUid={userProfile.uid}
+            onSignIn={handleSignIn}
+            onCreateMaterial={handleCreateMaterial}
+            onDeleteMaterial={handleDeleteMaterial}
             onEnroll={handleEnrollCourse}
             onClose={() => setSelectedCourse(null)}
           />
