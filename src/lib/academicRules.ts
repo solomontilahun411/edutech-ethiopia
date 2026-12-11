@@ -170,6 +170,78 @@ export function validateMaterialInput(input: {
   return { valid: Object.keys(errors).length === 0, errors };
 }
 
+export const ASSIGNMENT_STATUSES = ['published', 'draft', 'closed'] as const;
+
+export function validateAssignmentInput(input: {
+  courseId: string;
+  title: string;
+  titleAm?: string;
+  instructions: string;
+  dueDateIso: string;
+  maxPoints: number;
+  status: string;
+}): ValidationResult {
+  const errors: Record<string, string> = {};
+  if (!input.courseId?.trim()) {
+    errors.courseId = 'Course is required.';
+  }
+  const cleanTitle = (input.title || '').trim();
+  if (cleanTitle.length < 2 || cleanTitle.length > 180) {
+    errors.title = 'Assignment title must be between 2 and 180 characters.';
+  }
+  if (input.titleAm && input.titleAm.trim().length > 180) {
+    errors.titleAm = 'Amharic title must be 180 characters or fewer.';
+  }
+  const cleanInstructions = (input.instructions || '').trim();
+  if (cleanInstructions.length < 2 || cleanInstructions.length > 5000) {
+    errors.instructions = 'Instructions must be between 2 and 5,000 characters.';
+  }
+  const cleanDue = (input.dueDateIso || '').trim();
+  if (cleanDue.length < 8 || cleanDue.length > 40) {
+    errors.dueDateIso = 'Select a valid due date.';
+  }
+  if (!Number.isInteger(input.maxPoints) || input.maxPoints < 1 || input.maxPoints > 1000) {
+    errors.maxPoints = 'Max points must be an integer between 1 and 1,000.';
+  }
+  if (!ASSIGNMENT_STATUSES.includes(input.status as (typeof ASSIGNMENT_STATUSES)[number])) {
+    errors.status = 'Select a valid assignment status.';
+  }
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
+export function validateSubmissionInput(input: {
+  assignmentId: string;
+  content: string;
+}): ValidationResult {
+  const errors: Record<string, string> = {};
+  if (!input.assignmentId?.trim()) {
+    errors.assignmentId = 'Assignment is required.';
+  }
+  const cleanContent = (input.content || '').trim();
+  if (cleanContent.length < 1) {
+    errors.content = 'Submission response cannot be empty.';
+  } else if (cleanContent.length > 10000) {
+    errors.content = 'Submission must be 10,000 characters or fewer.';
+  }
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
+export function validateGradeInput(input: {
+  score: number;
+  maxPoints: number;
+  feedback?: string;
+}): ValidationResult {
+  const errors: Record<string, string> = {};
+  const maxAllowed = Math.max(1, Math.min(1000, Math.round(input.maxPoints || 100)));
+  if (!Number.isInteger(input.score) || input.score < 0 || input.score > maxAllowed) {
+    errors.score = `Score must be a whole number between 0 and ${maxAllowed}.`;
+  }
+  if (input.feedback && input.feedback.trim().length > 2000) {
+    errors.feedback = 'Feedback must be 2,000 characters or fewer.';
+  }
+  return { valid: Object.keys(errors).length === 0, errors };
+}
+
 export function canManageInstitutions(role: UserRole): boolean {
   return role === 'admin' || role === 'super_admin';
 }

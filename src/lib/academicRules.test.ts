@@ -10,9 +10,12 @@ import {
   normalizeUniversityCode,
   retrieveRelevantMaterials,
   sanitizeMaterialPayload,
+  validateAssignmentInput,
   validateCourseInput,
   validateDepartmentInput,
+  validateGradeInput,
   validateMaterialInput,
+  validateSubmissionInput,
   validateUniversityInput,
 } from './academicRules';
 import type { Course, Department, LearningMaterial } from '../types/academic';
@@ -210,6 +213,86 @@ test('validateMaterialInput and sanitizeMaterialPayload enforce Firestore bounds
   assert.equal(valid.valid, true);
 });
 
+test('validateAssignmentInput, validateSubmissionInput, and validateGradeInput enforce coursework constraints', () => {
+  const badAssign = validateAssignmentInput({
+    courseId: '',
+    title: 'A',
+    instructions: 'x',
+    dueDateIso: 'bad',
+    maxPoints: 2000,
+    status: 'invalid',
+  });
+  assert.equal(badAssign.valid, false);
+  assert.ok(badAssign.errors.courseId);
+  assert.ok(badAssign.errors.title);
+  assert.ok(badAssign.errors.instructions);
+  assert.ok(badAssign.errors.dueDateIso);
+  assert.ok(badAssign.errors.maxPoints);
+  assert.ok(badAssign.errors.status);
+
+  const goodAssign = validateAssignmentInput({
+    courseId: 'course_cosc_3021',
+    title: 'AVL Tree Balancing Lab',
+    titleAm: 'የAVL ዛፍ ማመጣጠን',
+    instructions: 'Trace single and double rotations across 5 keys.',
+    dueDateIso: '2026-12-28',
+    maxPoints: 100,
+    status: 'published',
+  });
+  assert.equal(goodAssign.valid, true);
+
+  assert.equal(validateSubmissionInput({ assignmentId: 'a1', content: '   ' }).valid, false);
+  assert.equal(validateSubmissionInput({ assignmentId: 'a1', content: 'Balanced tree proof.' }).valid, true);
+
+  const badGrade = validateGradeInput({ score: 105, maxPoints: 100, feedback: 'Over max' });
+  assert.equal(badGrade.valid, false);
+  assert.ok(badGrade.errors.score);
+
+  assert.equal(validateGradeInput({ score: 46, maxPoints: 50, feedback: 'Well derived.' }).valid, true);
+});
+
+test('preview coursework and notification seed collections link to valid seeded courses', async () => {
+  const {
+    SEED_ASSIGNMENTS,
+    SEED_COURSES,
+    SEED_LEARNING_PROGRESS,
+    SEED_NOTIFICATIONS,
+    SEED_PREVIEW_ENROLLMENTS,
+    SEED_SUBMISSIONS,
+  } = await import('./seedData');
+
+  const courseIds = new Set(SEED_COURSES.map((c) => c.id));
+  const assignmentIds = new Set(SEED_ASSIGNMENTS.map((a) => a.id));
+
+  assert.ok(SEED_ASSIGNMENTS.length >= 4);
+  for (const a of SEED_ASSIGNMENTS) {
+    assert.ok(courseIds.has(a.courseId), `Missing course for assignment ${a.id}`);
+    assert.equal(
+      validateAssignmentInput({
+        courseId: a.courseId,
+        title: a.title,
+        titleAm: a.titleAm,
+        instructions: a.instructions,
+        dueDateIso: a.dueDateIso,
+        maxPoints: a.maxPoints,
+        status: a.status,
+      }).valid,
+      true,
+    );
+  }
+
+  for (const s of SEED_SUBMISSIONS) {
+    assert.ok(assignmentIds.has(s.assignmentId), `Missing assignment for submission ${s.id}`);
+    assert.ok(courseIds.has(s.courseId), `Missing course for submission ${s.id}`);
+  }
+
+  for (const lp of SEED_LEARNING_PROGRESS) {
+    assert.ok(courseIds.has(lp.courseId), `Missing course for learning progress ${lp.id}`);
+  }
+  assert.ok(SEED_PREVIEW_ENROLLMENTS.length >= 2);
+  assert.ok(SEED_NOTIFICATIONS.some((n) => !n.isRead));
+});
+
 test('campus visuals map cleanly to unique seeded universities', async () => {
   const { existsSync } = await import('node:fs');
   const { resolve } = await import('node:path');
@@ -232,4 +315,5 @@ test('campus visuals map cleanly to unique seeded universities', async () => {
   const withPhotos = SEED_UNIVERSITIES.filter((u) => Boolean(getUniversityCampusVisual(u)));
   assert.ok(withPhotos.length >= 20, `Expected at least 20 photo-mapped universities, got ${withPhotos.length}`);
 });
+
 

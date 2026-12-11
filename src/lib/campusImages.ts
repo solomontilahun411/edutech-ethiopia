@@ -99,10 +99,16 @@ export const UNIVERSITY_CAMPUS_IMAGES: Record<string, CampusVisual> = {
     captionAm: 'አክሱም ዩኒቨርሲቲ · ዋና ካምፓስ',
   },
   AU: {
-    src: '/assets/aistudio/image_bab18ea0.png',
-    alt: 'Ambo University circular academic building and white horse monument',
-    caption: 'Ambo University · Main Campus Landmark',
+    src: '/src/assets/images/ambo_university_campus_1796989683638.jpg',
+    alt: 'Ambo University main campus entrance gate and academic complex in Ambo, Oromia, Ethiopia',
+    caption: 'Ambo University · Main Campus',
     captionAm: 'አምቦ ዩኒቨርሲቲ · ዋና ካምፓስ',
+  },
+  DDU: {
+    src: '/assets/aistudio/image_bab18ea0.png',
+    alt: 'Dire Dawa University circular academic building and white horse monument in Dire Dawa, Ethiopia',
+    caption: 'Dire Dawa University · Main Campus Landmark',
+    captionAm: 'ድሬዳዋ ዩኒቨርሲቲ · ዋና ካምፓስ',
   },
   WCU: {
     src: '/assets/aistudio/image_c9187469.png',

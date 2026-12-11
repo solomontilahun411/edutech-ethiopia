@@ -33,15 +33,15 @@
 - [ ] Add Teacher human-in-the-loop exam publication approval queue
 
 ## Phase 7: Analytics, Assignments & Notifications
-- [ ] Build assignment submission and rubric grading module
-- [ ] Build Learning Recommendation Engine and analytics dashboards
+- [x] Build assignment submission and rubric grading module
+- [x] Build Learning Recommendation Engine, Notifications Center, and analytics dashboards
 
 ## Phase 8: Android Application (React Native + Expo)
 - [ ] Initialize Expo mobile workspace sharing REST/Auth contracts
 - [ ] Implement offline study pack caching and mobile AI tutor
 
 ## Phase 9: Testing, CI/CD & Production Deployment
-- [x] Unit-test academic validation, RBAC, and RAG isolation (`src/lib/academicRules.test.ts`)
+- [x] Unit-test academic validation, RBAC, RAG isolation, and learning analytics (`src/lib/academicRules.test.ts`, `src/lib/learningAnalytics.test.ts`)
 - [x] Lint Firestore security rules (`eslint.config.js`)
 - [x] Provide 100+ commit GitHub automation script (`scripts/git_push_milestones.sh`)
 - [ ] Configure Docker Compose and GitHub Actions CI/CD pipeline

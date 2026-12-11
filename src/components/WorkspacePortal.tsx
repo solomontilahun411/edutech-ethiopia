@@ -1,8 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Award,
+  BarChart3,
+  Bell,
   BookOpen,
   Building2,
+  CalendarClock,
+  CheckCheck,
+  ClipboardCheck,
   ClipboardList,
+  Compass,
   Database,
   FileText,
   Layers,
@@ -16,12 +23,17 @@ import {
   Users,
 } from 'lucide-react';
 import type {
+  AiUsageRecord,
+  Assignment,
   AuditLogEntry,
   Course,
   Department,
   Enrollment,
   LanguageCode,
   LearningMaterial,
+  LearningProgress,
+  NotificationRecord,
+  Submission,
   University,
   UserProfile,
   UserRole,
@@ -39,6 +51,12 @@ import {
   validateDepartmentInput,
   validateUniversityInput,
 } from '../lib/academicRules';
+import {
+  computeLearningAnalyticsSummary,
+  countUnreadNotifications,
+  generateStudyRecommendations,
+  sortNotificationsByPriority,
+} from '../lib/learningAnalytics';
 import { getCopy, LANGUAGES } from '../lib/i18n';
 import { getUniversityCampusVisual } from '../lib/campusImages';
 
@@ -47,6 +65,8 @@ export type WorkspaceTab =
   | 'universities'
   | 'departments'
   | 'courses'
+  | 'assignments'
+  | 'notifications'
   | 'users'
   | 'audit'
   | 'settings';
@@ -61,9 +81,16 @@ interface WorkspacePortalProps {
   courses: Course[];
   materials: LearningMaterial[];
   enrollments: Enrollment[];
+  assignments: Assignment[];
+  submissions: Submission[];
+  learningProgress: LearningProgress[];
+  notifications: NotificationRecord[];
+  aiUsage: AiUsageRecord[];
   usersList: UserProfile[];
   auditLogs: AuditLogEntry[];
   previewRole: UserRole;
+  requestedTab?: WorkspaceTab;
+  onClearRequestedTab?: () => void;
   onChangePreviewRole: (role: UserRole) => void;
   onChangeLanguage: (lang: LanguageCode) => void;
   onToggleDarkMode: () => void;
@@ -82,7 +109,9 @@ interface WorkspacePortalProps {
   onCreateCourse: (payload: Omit<Course, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onEnrollCourse: (course: Course) => Promise<void>;
   onUpdateUserRole: (uid: string, role: UserRole, status: 'active' | 'pending' | 'suspended') => Promise<void>;
-  onOpenCourse: (course: Course, tab?: 'tutor' | 'materials' | 'exam') => void;
+  onOpenCourse: (course: Course, tab?: 'tutor' | 'materials' | 'exam' | 'assignments') => void;
+  onMarkNotificationRead: (notificationId: string) => Promise<void>;
+  onMarkAllNotificationsRead: () => Promise<void>;
   onSeedCatalog: () => Promise<void>;
 }
 
@@ -96,9 +125,16 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   courses,
   materials,
   enrollments,
+  assignments,
+  submissions,
+  learningProgress,
+  notifications,
+  aiUsage,
   usersList,
   auditLogs,
   previewRole,
+  requestedTab,
+  onClearRequestedTab,
   onChangePreviewRole,
   onChangeLanguage,
   onToggleDarkMode,
@@ -112,6 +148,8 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   onEnrollCourse,
   onUpdateUserRole,
   onOpenCourse,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   onSeedCatalog,
 }) => {
   const t = getCopy(language);
@@ -121,6 +159,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   const [deptSearch, setDeptSearch] = useState('');
   const [deptUnivFilter, setDeptUnivFilter] = useState('all');
   const [deptCollegeFilter, setDeptCollegeFilter] = useState('all');
+  const [assignStatusFilter, setAssignStatusFilter] = useState<'all' | 'pending' | 'submitted' | 'graded'>('all');
   const [busyAction, setBusyAction] = useState(false);
   const [failedCampusImgs, setFailedCampusImgs] = useState<Record<string, boolean>>({});
   const [showAllOverviewCampuses, setShowAllOverviewCampuses] = useState(false);
@@ -185,11 +224,58 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
     }
   }, [universities, dUnivId, cUnivId]);
 
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab);
+      onClearRequestedTab?.();
+    }
+  }, [requestedTab, onClearRequestedTab]);
+
   const effectiveRole: UserRole = isSignedIn ? activeUser.role : previewRole;
 
   const enrolledIds = useMemo(() => new Set(enrollments.map((e) => e.courseId)), [enrollments]);
   const univMap = useMemo(() => new Map(universities.map((u) => [u.id, u])), [universities]);
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
+  const courseMap = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
+
+  const unreadNotificationsCount = useMemo(
+    () => countUnreadNotifications(notifications),
+    [notifications],
+  );
+  const sortedNotifications = useMemo(
+    () => sortNotificationsByPriority(notifications),
+    [notifications],
+  );
+
+  const analyticsSummary = useMemo(
+    () =>
+      computeLearningAnalyticsSummary({
+        studentUid: activeUser.uid,
+        courses,
+        enrollments,
+        learningProgress,
+        assignments,
+        submissions,
+        aiUsage,
+        language,
+      }),
+    [activeUser.uid, courses, enrollments, learningProgress, assignments, submissions, aiUsage, language],
+  );
+
+  const studyRecommendations = useMemo(
+    () =>
+      generateStudyRecommendations({
+        studentUid: activeUser.uid,
+        courses,
+        enrollments,
+        learningProgress,
+        assignments,
+        submissions,
+        aiUsage,
+        language,
+      }),
+    [activeUser.uid, courses, enrollments, learningProgress, assignments, submissions, aiUsage, language],
+  );
 
   const filteredDepartments = useMemo(
     () =>
@@ -206,6 +292,36 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
     () => filterCourses({ courses, universityId: univFilter, search: courseSearch }),
     [courses, univFilter, courseSearch],
   );
+
+  const visiblePortalAssignments = useMemo(() => {
+    const canGrade = canManageCourses(effectiveRole);
+    const list = canGrade
+      ? assignments
+      : assignments.filter((a) => a.status === 'published');
+    return [...list]
+      .filter((assign) => {
+        if (assignStatusFilter === 'all') return true;
+        const mySub = submissions.find(
+          (s) => s.assignmentId === assign.id && s.studentUid === activeUser.uid,
+        );
+        const anySubmitted = submissions.some(
+          (s) => s.assignmentId === assign.id && s.status === 'submitted',
+        );
+        if (canGrade) {
+          if (assignStatusFilter === 'pending') return anySubmitted;
+          if (assignStatusFilter === 'submitted') return anySubmitted;
+          if (assignStatusFilter === 'graded') {
+            return submissions.some((s) => s.assignmentId === assign.id && s.status === 'graded');
+          }
+          return true;
+        }
+        if (assignStatusFilter === 'pending') return !mySub;
+        if (assignStatusFilter === 'submitted') return mySub?.status === 'submitted';
+        if (assignStatusFilter === 'graded') return mySub?.status === 'graded';
+        return true;
+      })
+      .sort((a, b) => a.dueDateIso.localeCompare(b.dueDateIso));
+  }, [assignments, submissions, effectiveRole, activeUser.uid, assignStatusFilter]);
 
   const deptOptionsForCourseForm = useMemo(
     () => departments.filter((d) => !cUnivId || d.universityId === cUnivId),
@@ -346,11 +462,34 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
     }
   }
 
-  const navItems: { id: WorkspaceTab; label: string; icon: React.ReactNode; visible: boolean }[] = [
+  const navItems: {
+    id: WorkspaceTab;
+    label: string;
+    icon: React.ReactNode;
+    visible: boolean;
+    countBadge?: number;
+  }[] = [
     { id: 'overview', label: t.portalOverview, icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
     { id: 'universities', label: t.portalUniversities, icon: <Building2 className="w-4 h-4" />, visible: true },
     { id: 'departments', label: t.portalDepartments, icon: <Layers className="w-4 h-4" />, visible: true },
     { id: 'courses', label: t.portalCourses, icon: <BookOpen className="w-4 h-4" />, visible: true },
+    {
+      id: 'assignments',
+      label: t.portalAssignments,
+      icon: <ClipboardCheck className="w-4 h-4" />,
+      visible: true,
+      countBadge:
+        canManageCourses(effectiveRole)
+          ? submissions.filter((s) => s.status === 'submitted').length
+          : analyticsSummary.pendingAssignmentsCount,
+    },
+    {
+      id: 'notifications',
+      label: t.portalNotifications,
+      icon: <Bell className="w-4 h-4" />,
+      visible: true,
+      countBadge: unreadNotificationsCount,
+    },
     {
       id: 'users',
       label: t.portalUsers,
@@ -391,14 +530,27 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`flex items-center justify-between gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeTab === item.id
                       ? 'bg-[#0F2D52] text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900'
                   }`}
                 >
-                  {item.icon}
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-2.5">
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </span>
+                  {typeof item.countBadge === 'number' && item.countBadge > 0 && (
+                    <span
+                      className={`font-mono-tabular text-[11px] font-semibold px-1.5 py-0.5 rounded ${
+                        activeTab === item.id
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-[#0D9488]'
+                      }`}
+                    >
+                      {item.countBadge}
+                    </span>
+                  )}
                 </button>
               ))}
           </nav>
@@ -549,6 +701,167 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
               </div>
             )}
 
+            {/* Learning Analytics & Study Recommendations Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BarChart3 className="w-4 h-4 text-[#0D9488]" aria-hidden="true" />
+                    <h2 className="font-display text-base font-semibold">{t.analyticsHeading}</h2>
+                  </div>
+                  <span className="text-xs font-mono-tabular text-slate-500">
+                    {analyticsSummary.totalAiSessions} AI {language === 'am' ? 'ጥያቄዎች' : 'Sessions'} ·{' '}
+                    {analyticsSummary.totalEstimatedTokens.toLocaleString()} tokens
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-500">
+                      {language === 'am' ? 'አማካይ ብቃት' : 'Avg Mastery'}
+                    </div>
+                    <div className="text-lg font-bold font-mono-tabular text-[#0F2D52] dark:text-white mt-0.5">
+                      {analyticsSummary.averageMasteryScore}%
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-500">
+                      {language === 'am' ? 'ያልተላኩ ሥራዎች' : 'Pending Work'}
+                    </div>
+                    <div className="text-lg font-bold font-mono-tabular text-[#CA8A04] mt-0.5">
+                      {analyticsSummary.pendingAssignmentsCount}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-500">
+                      {language === 'am' ? 'የተወሰዱ ፈተናዎች' : 'Exams Taken'}
+                    </div>
+                    <div className="text-lg font-bold font-mono-tabular text-[#0D9488] mt-0.5">
+                      {analyticsSummary.totalExamsTaken}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-500">
+                      {language === 'am' ? 'የተመዘኑ ሥራዎች' : 'Graded Avg'}
+                    </div>
+                    <div className="text-lg font-bold font-mono-tabular text-slate-900 dark:text-white mt-0.5">
+                      {analyticsSummary.averageAssignmentPercent !== null
+                        ? `${analyticsSummary.averageAssignmentPercent}%`
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                {analyticsSummary.courseBreakdowns.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2">
+                    {language === 'am'
+                      ? 'በኮርሶች ሲመዘገቡ የእርስዎ የትምህርት ትንታኔ እዚህ ይታያል።'
+                      : 'Enroll in courses to track mastery scores, exams taken, and coursework analytics.'}
+                  </p>
+                ) : (
+                  <div className="space-y-3 pt-1">
+                    {analyticsSummary.courseBreakdowns.map((item) => {
+                      const courseObj = courseMap.get(item.courseId);
+                      return (
+                        <div key={item.courseId} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs gap-2">
+                            <button
+                              type="button"
+                              onClick={() => courseObj && onOpenCourse(courseObj, 'tutor')}
+                              className="font-medium text-slate-900 dark:text-white hover:text-[#0D9488] text-left truncate cursor-pointer"
+                            >
+                              <span className="font-mono-tabular text-[#0F2D52] dark:text-[#2dd4bf] mr-1.5">
+                                {item.courseCode}
+                              </span>
+                              {item.courseTitle}
+                            </button>
+                            <span className="font-mono-tabular text-slate-600 dark:text-slate-300 shrink-0">
+                              {item.masteryScore}% · {item.submittedAssignments}/{item.publishedAssignments}{' '}
+                              {language === 'am' ? 'ሥራ' : 'assign'}
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#0D9488] transition-all"
+                              style={{ width: `${Math.max(4, item.masteryScore)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Compass className="w-4 h-4 text-[#CA8A04]" aria-hidden="true" />
+                    <h2 className="font-display text-base font-semibold">{t.recommendationsHeading}</h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('assignments')}
+                    className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer"
+                  >
+                    {t.portalAssignments} →
+                  </button>
+                </div>
+
+                {studyRecommendations.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    {language === 'am'
+                      ? 'ሁሉም የአሁኑ ተግባራት ተጠናቀዋል።'
+                      : 'All enrolled coursework and diagnostics are up to date.'}
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {studyRecommendations.map((rec) => {
+                      const targetCourse = courseMap.get(rec.courseId);
+                      return (
+                        <div
+                          key={rec.id}
+                          className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-mono-tabular font-semibold text-[#0F2D52] dark:text-slate-200">
+                              {rec.courseCode}
+                            </span>
+                            <span
+                              className={`uppercase font-semibold ${
+                                rec.priority === 'high'
+                                  ? 'text-[#CA8A04]'
+                                  : rec.priority === 'medium'
+                                    ? 'text-[#0D9488]'
+                                    : 'text-slate-500'
+                              }`}
+                            >
+                              {rec.priority} priority
+                            </span>
+                          </div>
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                            {rec.title}
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {rec.reason}
+                          </p>
+                          {targetCourse && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCourse(targetCourse, rec.actionTab)}
+                              className="inline-flex items-center text-xs font-medium text-[#0F2D52] dark:text-[#2dd4bf] hover:underline cursor-pointer"
+                            >
+                              {rec.ctaLabel} →
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-display text-base font-semibold">Active Academic Courses</h2>
@@ -633,6 +946,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                                   src={campusVisual.src}
                                   alt={campusVisual.alt}
                                   loading="lazy"
+                                  referrerPolicy="no-referrer"
                                   onError={() => setFailedCampusImgs((prev) => ({ ...prev, [u.id]: true }))}
                                   className="w-full h-full object-cover"
                                 />
@@ -807,6 +1121,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                               src={campusVisual.src}
                               alt={campusVisual.alt}
                               loading="lazy"
+                              referrerPolicy="no-referrer"
                               onError={() => setFailedCampusImgs((prev) => ({ ...prev, [u.id]: true }))}
                               className="w-full h-full object-cover"
                             />
@@ -1309,6 +1624,16 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                             {t.manageMaterialsAction} ({matCount})
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCourse(course, 'assignments')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                        >
+                          <ClipboardCheck className="w-3.5 h-3.5 text-[#CA8A04]" aria-hidden="true" />
+                          <span>
+                            {t.portalAssignments} ({assignments.filter((a) => a.courseId === course.id).length})
+                          </span>
+                        </button>
                       </div>
                       <button
                         type="button"
@@ -1327,6 +1652,197 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {/* ASSIGNMENTS & GRADING HUB TAB */}
+        {activeTab === 'assignments' && (
+          <div className="space-y-5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-semibold">
+                  {language === 'am' ? 'የኮርሶች የቤት ሥራ እና ምዘና ማዕከል' : 'Cross-Course Assignments & Grading Hub'}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {canManageCourses(effectiveRole)
+                    ? language === 'am'
+                      ? 'የተማሪ መልሶችን ለመገምገም ወይም አዲስ የቤት ሥራ ለመፍጠር ኮርሱን ይክፈቱ።'
+                      : 'Review pending student submissions across courses or open a course to publish assignments and grade.'
+                    : language === 'am'
+                      ? 'ቀነ-ገደቦችን፣ የላኩትን መልስ እና ውጤትዎን በአንድ ቦታ ይከታተሉ።'
+                      : 'Track assignment deadlines, submission status, and graded instructor feedback.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg text-xs">
+                {(['all', 'pending', 'submitted', 'graded'] as const).map((statusOpt) => (
+                  <button
+                    key={statusOpt}
+                    type="button"
+                    onClick={() => setAssignStatusFilter(statusOpt)}
+                    className={`px-2.5 py-1 rounded-md capitalize font-medium cursor-pointer transition-colors ${
+                      assignStatusFilter === statusOpt
+                        ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {statusOpt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {visiblePortalAssignments.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500">
+                {language === 'am'
+                  ? 'በተመረጠው ማጣሪያ ምንም የቤት ሥራ አልተገኘም።'
+                  : 'No assignments match the selected filter.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {visiblePortalAssignments.map((assign) => {
+                  const course = courseMap.get(assign.courseId);
+                  const univ = univMap.get(assign.universityId);
+                  const assignSubs = submissions.filter((s) => s.assignmentId === assign.id);
+                  const mySub = assignSubs.find((s) => s.studentUid === activeUser.uid);
+                  const pendingCount = assignSubs.filter((s) => s.status === 'submitted').length;
+
+                  return (
+                    <div
+                      key={assign.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 font-mono-tabular">
+                          <span>
+                            {course?.code || assign.courseId} · {univ?.code || 'ETH'} · {assign.maxPoints} pts
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[#0D9488] font-medium">
+                            <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Due {assign.dueDateIso}</span>
+                          </span>
+                        </div>
+                        <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                          {language === 'am' && assign.titleAm ? assign.titleAm : assign.title}
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                          {assign.instructions}
+                        </p>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        {canManageCourses(effectiveRole) ? (
+                          <span className="text-slate-600 dark:text-slate-300 tabular-nums">
+                            {assignSubs.length} submissions ({pendingCount} ungraded)
+                          </span>
+                        ) : mySub?.status === 'graded' ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                            <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>
+                              Graded: {mySub.score ?? 0}/{assign.maxPoints}
+                            </span>
+                          </span>
+                        ) : mySub ? (
+                          <span className="font-medium text-[#0D9488]">Submitted · Awaiting Grade</span>
+                        ) : (
+                          <span className="font-medium text-[#CA8A04]">Pending Submission</span>
+                        )}
+
+                        {course && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCourse(course, 'assignments')}
+                            className="px-3 py-1.5 font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer"
+                          >
+                            {canManageCourses(effectiveRole)
+                              ? language === 'am'
+                                ? 'መልሶችን ገምግም'
+                                : 'Open & Grade'
+                              : mySub
+                                ? language === 'am'
+                                  ? 'ዝርዝር እይ'
+                                  : 'View Work'
+                                : language === 'am'
+                                  ? 'መልስ ላክ'
+                                  : 'Open & Submit'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* NOTIFICATIONS TAB */}
+        {activeTab === 'notifications' && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-semibold">{t.notificationsHeading}</h2>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  {unreadNotificationsCount} unread · {sortedNotifications.length} total
+                </p>
+              </div>
+              {unreadNotificationsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onMarkAllNotificationsRead}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <CheckCheck className="w-3.5 h-3.5 text-[#0D9488]" aria-hidden="true" />
+                  <span>{t.markAllRead}</span>
+                </button>
+              )}
+            </div>
+
+            {sortedNotifications.length === 0 ? (
+              <div className="p-10 text-center text-sm text-slate-500">
+                {language === 'am'
+                  ? 'ምንም አዲስ ማሳወቂያ የለም።'
+                  : 'No academic notifications yet. Assignment grades and course updates appear here.'}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {sortedNotifications.map((notif) => (
+                  <div
+                    key={notif.id}
+                    className={`p-5 flex flex-wrap items-start justify-between gap-4 ${
+                      notif.isRead ? 'opacity-75' : 'bg-slate-50/70 dark:bg-slate-950/60'
+                    }`}
+                  >
+                    <div className="space-y-1 max-w-2xl">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="uppercase font-mono-tabular font-semibold text-[#0D9488]">
+                          {notif.type}
+                        </span>
+                        {!notif.isRead && (
+                          <span className="font-semibold text-[#0F2D52] dark:text-[#2dd4bf]">
+                            · {language === 'am' ? 'አዲስ' : 'Unread'}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                        {notif.title}
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {notif.body}
+                      </p>
+                    </div>
+                    {!notif.isRead && (
+                      <button
+                        type="button"
+                        onClick={() => onMarkNotificationRead(notif.id)}
+                        className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-900 rounded-lg transition-colors cursor-pointer shrink-0"
+                      >
+                        {t.markRead}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

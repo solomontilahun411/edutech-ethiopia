@@ -406,6 +406,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                         src={campusVisual.src}
                         alt={campusVisual.alt}
                         loading="lazy"
+                        referrerPolicy="no-referrer"
                         onError={() => setFailedUnivImgs((prev) => ({ ...prev, [univ.id]: true }))}
                         className="w-full h-full object-cover"
                       />
