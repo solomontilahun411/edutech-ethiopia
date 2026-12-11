@@ -2,9 +2,11 @@ import express from 'express';
 import helmet from 'helmet';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { retrieveRelevantMaterials } from '../lib/academicRules';
-import type { Course, ExamQuestion, LanguageCode, LearningMaterial } from '../types/academic';
+import { rankMaterialChunks } from '../lib/chunking';
+import type { Course, ExamQuestion, LanguageCode, LearningMaterial, MaterialChunk } from '../types/academic';
 import {
   checkStudentEnrollmentWithToken,
+  fetchAuthorizedCourseChunksWithToken,
   fetchAuthorizedCourseMaterialsWithToken,
   fetchCourseWithToken,
   fetchUserProfileMetaWithToken,
@@ -86,6 +88,7 @@ export interface ApiAppDeps {
   ) => Promise<Pick<Course, 'id' | 'universityId' | 'code' | 'title'> | null>;
   checkEnrollment?: (uid: string, courseId: string, idToken: string) => Promise<boolean>;
   fetchCourseMaterials?: (courseId: string, idToken: string) => Promise<LearningMaterial[]>;
+  fetchCourseChunks?: (courseId: string, idToken: string) => Promise<MaterialChunk[]>;
   runTutorAi?: (input: TutorAiInput) => Promise<TutorAiOutput>;
   runExamAi?: (input: ExamAiInput) => Promise<ExamAiOutput>;
   runPdfExtractAi?: (input: PdfExtractAiInput) => Promise<PdfExtractAiOutput>;
@@ -447,6 +450,8 @@ export function createApiApp(deps: ApiAppDeps = {}): express.Express {
   const fetchCourse = deps.fetchCourse ?? fetchCourseWithToken;
   const checkEnrollment = deps.checkEnrollment ?? checkStudentEnrollmentWithToken;
   const fetchCourseMaterials = deps.fetchCourseMaterials ?? fetchAuthorizedCourseMaterialsWithToken;
+  const fetchCourseChunks =
+    deps.fetchCourseChunks ?? (deps.fetchCourseMaterials ? async () => [] : fetchAuthorizedCourseChunksWithToken);
   const runTutorAi = deps.runTutorAi ?? defaultRunTutorAi;
   const runExamAi = deps.runExamAi ?? defaultRunExamAi;
   const runPdfExtractAi = deps.runPdfExtractAi ?? defaultRunPdfExtractAi;
@@ -553,14 +558,29 @@ export function createApiApp(deps: ApiAppDeps = {}): express.Express {
       }
 
       // Server-side retrieval ignores any untrusted materialsContext from client
-      const authoritativeMaterials = await fetchCourseMaterials(course.id, caller.idToken);
-      const relevant = retrieveRelevantMaterials({
-        query: message,
-        materials: authoritativeMaterials,
-        courseId: course.id,
-        limit: 3,
-      });
-      const wrappedMaterials = wrapUntrustedReferenceMaterial(relevant);
+      const [authoritativeMaterials, authoritativeChunks] = await Promise.all([
+        fetchCourseMaterials(course.id, caller.idToken),
+        fetchCourseChunks(course.id, caller.idToken),
+      ]);
+      const materialTitles = new Map(authoritativeMaterials.map((m) => [m.id, m.title]));
+      const rankedChunks =
+        authoritativeChunks.length > 0
+          ? rankMaterialChunks({ query: message, chunks: authoritativeChunks, courseId: course.id, limit: 4 })
+          : [];
+      const referenceItems =
+        rankedChunks.length > 0
+          ? rankedChunks.map((chunk) => ({
+              title: `${materialTitles.get(chunk.materialId) || 'Course Material'} [Page ${chunk.pageNumber}]`,
+              pageCount: chunk.pageNumber,
+              contentText: chunk.content,
+            }))
+          : retrieveRelevantMaterials({
+              query: message,
+              materials: authoritativeMaterials,
+              courseId: course.id,
+              limit: 3,
+            });
+      const wrappedMaterials = wrapUntrustedReferenceMaterial(referenceItems);
       const universityName = sanitizePromptInput(req.body?.universityName, 160);
 
       const output = await runTutorAi({
@@ -633,14 +653,29 @@ export function createApiApp(deps: ApiAppDeps = {}): express.Express {
         return;
       }
 
-      const authoritativeMaterials = await fetchCourseMaterials(course.id, caller.idToken);
-      const relevant = retrieveRelevantMaterials({
-        query: topic || course.title,
-        materials: authoritativeMaterials,
-        courseId: course.id,
-        limit: 3,
-      });
-      const wrappedMaterials = wrapUntrustedReferenceMaterial(relevant);
+      const [authoritativeMaterials, authoritativeChunks] = await Promise.all([
+        fetchCourseMaterials(course.id, caller.idToken),
+        fetchCourseChunks(course.id, caller.idToken),
+      ]);
+      const materialTitles = new Map(authoritativeMaterials.map((m) => [m.id, m.title]));
+      const rankedChunks =
+        authoritativeChunks.length > 0
+          ? rankMaterialChunks({ query: topic || course.title, chunks: authoritativeChunks, courseId: course.id, limit: 4 })
+          : [];
+      const referenceItems =
+        rankedChunks.length > 0
+          ? rankedChunks.map((chunk) => ({
+              title: `${materialTitles.get(chunk.materialId) || 'Course Material'} [Page ${chunk.pageNumber}]`,
+              pageCount: chunk.pageNumber,
+              contentText: chunk.content,
+            }))
+          : retrieveRelevantMaterials({
+              query: topic || course.title,
+              materials: authoritativeMaterials,
+              courseId: course.id,
+              limit: 3,
+            });
+      const wrappedMaterials = wrapUntrustedReferenceMaterial(referenceItems);
 
       const output = await runExamAi({
         courseCode: course.code || sanitizePromptInput(req.body?.courseCode, 40),

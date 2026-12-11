@@ -177,11 +177,27 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidMaterialChunk(data) {
+      return data.keys().hasAll(['materialId', 'courseId', 'universityId', 'chunkIndex', 'pageNumber', 'content', 'keywords', 'authorUid', 'createdAt'])
+        && data.keys().hasOnly(['materialId', 'courseId', 'universityId', 'chunkIndex', 'pageNumber', 'content', 'keywords', 'authorUid', 'createdAt'])
+        && isValidId(data.materialId)
+        && isValidId(data.courseId)
+        && isValidId(data.universityId)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 500
+        && data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 500
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2500
+        && data.keywords is list && data.keywords.size() <= 20
+        && (data.keywords.size() == 0 || data.keywords[0] is string)
+        && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
     function isValidConversation(data) {
-      return data.keys().hasAll(['userUid', 'courseId', 'agentType', 'language', 'title', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userUid', 'courseId', 'agentType', 'language', 'title', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['userUid', 'courseId', 'universityId', 'agentType', 'language', 'title', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userUid', 'courseId', 'universityId', 'agentType', 'language', 'title', 'createdAt', 'updatedAt'])
         && isValidId(data.userUid)
         && isValidId(data.courseId)
+        && isValidId(data.universityId)
         && data.agentType in ['tutor', 'document', 'exam', 'recommendation', 'research', 'teacher_assistant']
         && data.language in ['en', 'am', 'om', 'ti']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
@@ -213,6 +229,75 @@ service cloud.firestore {
         && data.questionsJson is string && data.questionsJson.size() >= 2 && data.questionsJson.size() <= 30000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll(['courseId', 'universityId', 'teacherUid', 'title', 'instructions', 'dueDateIso', 'maxPoints', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['courseId', 'universityId', 'teacherUid', 'title', 'titleAm', 'instructions', 'dueDateIso', 'maxPoints', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.courseId)
+        && isValidId(data.universityId)
+        && isValidId(data.teacherUid)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && (!('titleAm' in data) || (data.titleAm is string && data.titleAm.size() <= 180))
+        && data.instructions is string && data.instructions.size() >= 2 && data.instructions.size() <= 5000
+        && data.dueDateIso is string && data.dueDateIso.size() >= 8 && data.dueDateIso.size() <= 40
+        && data.maxPoints is int && data.maxPoints >= 1 && data.maxPoints <= 1000
+        && data.status in ['published', 'draft', 'closed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['assignmentId', 'courseId', 'universityId', 'studentUid', 'studentName', 'content', 'status', 'submittedAt', 'updatedAt'])
+        && data.keys().hasOnly(['assignmentId', 'courseId', 'universityId', 'studentUid', 'studentName', 'content', 'score', 'feedback', 'gradedByUid', 'status', 'submittedAt', 'updatedAt'])
+        && isValidId(data.assignmentId)
+        && isValidId(data.courseId)
+        && isValidId(data.universityId)
+        && isValidId(data.studentUid)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 10000
+        && (!('score' in data) || (data.score is int && data.score >= 0 && data.score <= 1000))
+        && (!('feedback' in data) || (data.feedback is string && data.feedback.size() <= 2000))
+        && (!('gradedByUid' in data) || (data.gradedByUid is string && data.gradedByUid.size() <= 128))
+        && data.status in ['submitted', 'graded']
+        && data.submittedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLearningProgress(data) {
+      return data.keys().hasAll(['studentUid', 'courseId', 'universityId', 'masteryScore', 'completedModules', 'examsTaken', 'updatedAt'])
+        && data.keys().hasOnly(['studentUid', 'courseId', 'universityId', 'masteryScore', 'completedModules', 'examsTaken', 'updatedAt'])
+        && isValidId(data.studentUid)
+        && isValidId(data.courseId)
+        && isValidId(data.universityId)
+        && data.masteryScore is int && data.masteryScore >= 0 && data.masteryScore <= 100
+        && data.completedModules is int && data.completedModules >= 0 && data.completedModules <= 500
+        && data.examsTaken is int && data.examsTaken >= 0 && data.examsTaken <= 500
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'title', 'body', 'type', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['recipientUid', 'universityId', 'title', 'body', 'type', 'isRead', 'createdAt'])
+        && isValidId(data.recipientUid)
+        && (!('universityId' in data) || (data.universityId is string && data.universityId.size() <= 128))
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && data.type in ['enrollment', 'assignment', 'grade', 'exam', 'system']
+        && data.isRead is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAiUsage(data) {
+      return data.keys().hasAll(['userUid', 'courseId', 'agentType', 'modelName', 'estimatedTokens', 'createdAt'])
+        && data.keys().hasOnly(['userUid', 'universityId', 'courseId', 'agentType', 'modelName', 'estimatedTokens', 'createdAt'])
+        && isValidId(data.userUid)
+        && (!('universityId' in data) || (data.universityId is string && data.universityId.size() <= 128))
+        && isValidId(data.courseId)
+        && data.agentType is string && data.agentType.size() >= 1 && data.agentType.size() <= 64
+        && data.modelName is string && data.modelName.size() >= 1 && data.modelName.size() <= 64
+        && data.estimatedTokens is int && data.estimatedTokens >= 0 && data.estimatedTokens <= 1000000
+        && data.createdAt is timestamp;
     }
 
     function isValidAuditLog(data) {
@@ -397,6 +482,29 @@ service cloud.firestore {
       );
     }
 
+    match /materialChunks/{chunkId} {
+      allow get: if isValidId(chunkId) && isSignedIn() && (
+        isUniversityTeacher(existing().universityId)
+        || isEnrolledInCourse(existing().courseId)
+      );
+      allow list: if isSignedIn() && (
+        isUniversityTeacher(resource.data.universityId)
+        || exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + resource.data.courseId))
+      );
+      allow create: if isValidId(chunkId)
+        && isValidMaterialChunk(incoming())
+        && isUniversityTeacher(incoming().universityId)
+        && existsAfter(/databases/$(database)/documents/materials/$(incoming().materialId))
+        && getAfter(/databases/$(database)/documents/materials/$(incoming().materialId)).data.courseId == incoming().courseId
+        && getAfter(/databases/$(database)/documents/materials/$(incoming().materialId)).data.universityId == incoming().universityId
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(chunkId) && (
+        isUniversityAdmin(existing().universityId)
+        || (isUniversityTeacher(existing().universityId) && existing().authorUid == request.auth.uid)
+      );
+    }
+
     match /conversations/{conversationId} {
       allow get: if isValidId(conversationId) && isSignedIn() && existing().userUid == request.auth.uid;
       allow list: if isSignedIn() && resource.data.userUid == request.auth.uid;
@@ -404,6 +512,7 @@ service cloud.firestore {
         && isActiveUser()
         && isValidConversation(incoming())
         && incoming().userUid == request.auth.uid
+        && (isUniversityTeacher(incoming().universityId) || isEnrolledInCourse(incoming().courseId))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(conversationId)
@@ -412,6 +521,7 @@ service cloud.firestore {
         && isValidConversation(incoming())
         && incoming().userUid == existing().userUid
         && incoming().courseId == existing().courseId
+        && incoming().universityId == existing().universityId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'language', 'agentType', 'updatedAt']);
@@ -460,6 +570,157 @@ service cloud.firestore {
         isUniversityAdmin(existing().universityId)
         || (isUniversityTeacher(existing().universityId) && existing().createdByUid == request.auth.uid)
       );
+    }
+
+    match /assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isSignedIn() && (
+        isUniversityTeacher(existing().universityId)
+        || (existing().status == 'published' && isEnrolledInCourse(existing().courseId))
+      );
+      allow list: if isSignedIn() && (
+        isUniversityTeacher(resource.data.universityId)
+        || (resource.data.status == 'published' && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + resource.data.courseId)))
+      );
+      allow create: if isValidId(assignmentId)
+        && isValidAssignment(incoming())
+        && isUniversityTeacher(incoming().universityId)
+        && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+        && get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.universityId == incoming().universityId
+        && incoming().teacherUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(assignmentId)
+        && isValidAssignment(incoming())
+        && isUniversityTeacher(existing().universityId)
+        && (isUniversityAdmin(existing().universityId) || existing().teacherUid == request.auth.uid)
+        && incoming().courseId == existing().courseId
+        && incoming().universityId == existing().universityId
+        && incoming().teacherUid == existing().teacherUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'titleAm', 'instructions', 'dueDateIso', 'maxPoints', 'status', 'updatedAt']);
+      allow delete: if isValidId(assignmentId) && (
+        isUniversityAdmin(existing().universityId)
+        || (isUniversityTeacher(existing().universityId) && existing().teacherUid == request.auth.uid)
+      );
+    }
+
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isSignedIn() && (
+        existing().studentUid == request.auth.uid
+        || isUniversityTeacher(existing().universityId)
+      );
+      allow list: if isSignedIn() && (
+        resource.data.studentUid == request.auth.uid
+        || isUniversityTeacher(resource.data.universityId)
+      );
+      allow create: if isValidId(submissionId)
+        && isActiveUser()
+        && isValidSubmission(incoming())
+        && submissionId == (incoming().assignmentId + '_' + request.auth.uid)
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'submitted'
+        && !('score' in incoming())
+        && !('feedback' in incoming())
+        && !('gradedByUid' in incoming())
+        && exists(/databases/$(database)/documents/assignments/$(incoming().assignmentId))
+        && get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.courseId == incoming().courseId
+        && get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.universityId == incoming().universityId
+        && get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.status == 'published'
+        && isEnrolledInCourse(incoming().courseId)
+        && incoming().submittedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(submissionId)
+        && isActiveUser()
+        && isValidSubmission(incoming())
+        && incoming().assignmentId == existing().assignmentId
+        && incoming().courseId == existing().courseId
+        && incoming().universityId == existing().universityId
+        && incoming().studentUid == existing().studentUid
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isUniversityTeacher(existing().universityId)
+            && (!('gradedByUid' in incoming()) || incoming().gradedByUid == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['score', 'feedback', 'gradedByUid', 'status', 'updatedAt'])
+          )
+          || (
+            existing().studentUid == request.auth.uid
+            && existing().status != 'graded'
+            && incoming().status == 'submitted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(submissionId) && isUniversityAdmin(existing().universityId);
+    }
+
+    match /learningProgress/{progressId} {
+      allow get: if isValidId(progressId) && isSignedIn() && (
+        existing().studentUid == request.auth.uid
+        || isUniversityTeacher(existing().universityId)
+      );
+      allow list: if isSignedIn() && (
+        resource.data.studentUid == request.auth.uid
+        || isUniversityTeacher(resource.data.universityId)
+      );
+      allow create: if isValidId(progressId)
+        && isActiveUser()
+        && isValidLearningProgress(incoming())
+        && progressId == (request.auth.uid + '_' + incoming().courseId)
+        && incoming().studentUid == request.auth.uid
+        && isEnrolledInCourse(incoming().courseId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(progressId)
+        && isActiveUser()
+        && isValidLearningProgress(incoming())
+        && (existing().studentUid == request.auth.uid || isUniversityTeacher(existing().universityId))
+        && incoming().studentUid == existing().studentUid
+        && incoming().courseId == existing().courseId
+        && incoming().universityId == existing().universityId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['masteryScore', 'completedModules', 'examsTaken', 'updatedAt']);
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && existing().recipientUid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isValidId(notificationId)
+        && isActiveUser()
+        && isValidNotification(incoming())
+        && incoming().isRead == false
+        && incoming().createdAt == request.time
+        && (
+          incoming().recipientUid == request.auth.uid
+          || (('universityId' in incoming()) && isUniversityTeacher(incoming().universityId))
+          || isSuperAdmin()
+        );
+      allow update: if isValidId(notificationId)
+        && isSignedIn()
+        && existing().recipientUid == request.auth.uid
+        && isValidNotification(incoming())
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow delete: if isValidId(notificationId) && isSignedIn() && existing().recipientUid == request.auth.uid;
+    }
+
+    match /aiUsage/{usageId} {
+      allow get: if isValidId(usageId) && isSignedIn() && (
+        existing().userUid == request.auth.uid
+        || (('universityId' in existing()) && isUniversityAdmin(existing().universityId))
+        || isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userUid == request.auth.uid
+        || (('universityId' in resource.data) && isUniversityAdmin(resource.data.universityId))
+        || isSuperAdmin()
+      );
+      allow create: if isValidId(usageId)
+        && isActiveUser()
+        && isValidAiUsage(incoming())
+        && incoming().userUid == request.auth.uid
+        && incoming().createdAt == request.time;
     }
 
     match /auditLogs/{logId} {

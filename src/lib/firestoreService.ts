@@ -1,4 +1,5 @@
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -14,14 +15,24 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { splitMaterialIntoChunks } from './chunking';
 import { SEED_COURSES, SEED_DEPARTMENTS, SEED_MATERIALS, SEED_UNIVERSITIES } from './seedData';
 import type {
+  AiUsageRecord,
+  Assignment,
   AuditLogEntry,
+  Conversation,
   Course,
   Department,
   Enrollment,
+  Examination,
   LanguageCode,
   LearningMaterial,
+  LearningProgress,
+  MaterialChunk,
+  NotificationRecord,
+  Submission,
+  TutorMessage,
   University,
   UserProfile,
   UserRole,
@@ -386,7 +397,8 @@ export async function createMaterialRecord(
   const clean = sanitizeMaterialPayload(payload);
   const id = `mat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   try {
-    await setDoc(doc(db, 'materials', id), {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'materials', id), {
       courseId: clean.courseId,
       universityId: clean.universityId,
       title: clean.title,
@@ -397,6 +409,30 @@ export async function createMaterialRecord(
       authorUid: actor.uid,
       createdAt: serverTimestamp(),
     });
+
+    const chunks = splitMaterialIntoChunks({
+      id,
+      courseId: clean.courseId,
+      universityId: clean.universityId,
+      contentText: clean.contentText,
+      pageCount: clean.pageCount,
+      authorUid: actor.uid,
+    });
+    for (const chunk of chunks) {
+      batch.set(doc(db, 'materialChunks', chunk.id), {
+        materialId: chunk.materialId,
+        courseId: chunk.courseId,
+        universityId: chunk.universityId,
+        chunkIndex: chunk.chunkIndex,
+        pageNumber: chunk.pageNumber,
+        content: chunk.content,
+        keywords: chunk.keywords,
+        authorUid: chunk.authorUid,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
     await recordAuditLog({
       actorUid: actor.uid,
       actorEmail: actor.email,
@@ -404,7 +440,7 @@ export async function createMaterialRecord(
       action: 'CREATE_MATERIAL',
       targetType: 'material',
       targetId: id,
-      details: `Uploaded ${clean.type} "${clean.title}" (${clean.pageCount} pages) for course ${clean.courseId}`,
+      details: `Uploaded ${clean.type} "${clean.title}" (${clean.pageCount} pages, ${chunks.length} chunks) for course ${clean.courseId}`,
     });
     return id;
   } catch (error) {
@@ -414,7 +450,19 @@ export async function createMaterialRecord(
 
 export async function deleteMaterialRecord(actor: UserProfile, materialId: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'materials', materialId));
+    const chunkQuery = query(
+      collection(db, 'materialChunks'),
+      where('materialId', '==', materialId),
+      limit(100),
+    );
+    const chunkSnap = await getDocs(chunkQuery);
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'materials', materialId));
+    for (const cDoc of chunkSnap.docs) {
+      batch.delete(cDoc.ref);
+    }
+    await batch.commit();
+
     await recordAuditLog({
       actorUid: actor.uid,
       actorEmail: actor.email,
@@ -426,6 +474,386 @@ export async function deleteMaterialRecord(actor: UserProfile, materialId: strin
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `materials/${materialId}`);
+  }
+}
+
+export async function listCourseMaterialChunks(courseId: string): Promise<MaterialChunk[]> {
+  try {
+    const q = query(
+      collection(db, 'materialChunks'),
+      where('courseId', '==', courseId),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MaterialChunk, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'materialChunks');
+  }
+}
+
+export async function ensureCourseConversation(params: {
+  userUid: string;
+  courseId: string;
+  universityId: string;
+  agentType: Conversation['agentType'];
+  language: LanguageCode;
+  title: string;
+}): Promise<string> {
+  try {
+    const q = query(
+      collection(db, 'conversations'),
+      where('userUid', '==', params.userUid),
+      limit(25),
+    );
+    const snap = await getDocs(q);
+    const existing = snap.docs.find((d) => (d.data() as { courseId?: string }).courseId === params.courseId);
+    if (existing) {
+      return existing.id;
+    }
+
+    const id = `conv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    await setDoc(doc(db, 'conversations', id), {
+      userUid: params.userUid,
+      courseId: params.courseId,
+      universityId: params.universityId,
+      agentType: params.agentType,
+      language: params.language,
+      title: params.title.trim().slice(0, 160) || 'Course AI Tutor',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'conversations');
+  }
+}
+
+export async function listConversationMessages(conversationId: string): Promise<TutorMessage[]> {
+  try {
+    const q = query(
+      collection(db, 'conversations', conversationId, 'messages'),
+      orderBy('createdAt', 'asc'),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const raw = d.data() as {
+        sender: 'user' | 'assistant';
+        agentUsed?: string;
+        content: string;
+        citations?: string;
+        evaluationStatus?: TutorMessage['evaluationStatus'];
+      };
+      return {
+        id: d.id,
+        sender: raw.sender,
+        agentUsed: raw.agentUsed,
+        content: raw.content,
+        citations: raw.citations ? raw.citations.split(' | ').filter(Boolean) : [],
+        evaluationStatus: raw.evaluationStatus,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `conversations/${conversationId}/messages`);
+  }
+}
+
+export async function appendConversationMessage(
+  conversationId: string,
+  message: Omit<TutorMessage, 'id' | 'createdAt' | 'followUpPrompts'>,
+): Promise<string> {
+  const id = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await setDoc(doc(db, 'conversations', conversationId, 'messages', id), {
+      sender: message.sender,
+      ...(message.agentUsed ? { agentUsed: message.agentUsed.slice(0, 64) } : {}),
+      content: message.content.slice(0, 12000),
+      ...(message.citations && message.citations.length > 0
+        ? { citations: message.citations.join(' | ').slice(0, 2000) }
+        : {}),
+      ...(message.evaluationStatus ? { evaluationStatus: message.evaluationStatus } : {}),
+      createdAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `conversations/${conversationId}/messages/${id}`);
+  }
+}
+
+export async function saveCourseExamination(
+  actor: UserProfile,
+  payload: {
+    courseId: string;
+    universityId: string;
+    title: string;
+    difficulty: Examination['difficulty'];
+    language: 'en' | 'am';
+    status?: Examination['status'];
+    questions: Examination['questions'];
+  },
+): Promise<string> {
+  const id = `exam_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await setDoc(doc(db, 'exams', id), {
+      courseId: payload.courseId,
+      universityId: payload.universityId,
+      title: payload.title.trim().slice(0, 180),
+      difficulty: payload.difficulty,
+      language: payload.language,
+      status: payload.status ?? 'draft',
+      createdByUid: actor.uid,
+      questionsJson: JSON.stringify(payload.questions).slice(0, 30000),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `exams/${id}`);
+  }
+}
+
+export async function listCourseExaminations(
+  courseId: string,
+  actor?: Pick<UserProfile, 'role' | 'universityId'>,
+): Promise<Examination[]> {
+  try {
+    let q;
+    if (actor?.role === 'super_admin') {
+      q = query(collection(db, 'exams'), where('courseId', '==', courseId), limit(25));
+    } else if ((actor?.role === 'teacher' || actor?.role === 'admin') && actor.universityId) {
+      q = query(collection(db, 'exams'), where('universityId', '==', actor.universityId), limit(50));
+    } else {
+      q = query(
+        collection(db, 'exams'),
+        where('courseId', '==', courseId),
+        where('status', '==', 'published'),
+        limit(25),
+      );
+    }
+
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const raw = d.data() as Omit<Examination, 'id' | 'questions'> & { questionsJson?: string };
+        let questions: Examination['questions'] = [];
+        try {
+          questions = raw.questionsJson ? (JSON.parse(raw.questionsJson) as Examination['questions']) : [];
+        } catch {
+          questions = [];
+        }
+        return {
+          id: d.id,
+          courseId: raw.courseId,
+          universityId: raw.universityId,
+          title: raw.title,
+          difficulty: raw.difficulty,
+          language: raw.language,
+          status: raw.status,
+          createdByUid: raw.createdByUid,
+          questions,
+          createdAt: raw.createdAt,
+          updatedAt: raw.updatedAt,
+        };
+      })
+      .filter((exam) => exam.courseId === courseId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'exams');
+  }
+}
+
+export async function updateExaminationStatus(
+  actor: UserProfile,
+  examId: string,
+  status: Examination['status'],
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'exams', examId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: 'UPDATE_EXAM_STATUS',
+      targetType: 'exam',
+      targetId: examId,
+      details: `Updated examination status to ${status}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `exams/${examId}`);
+  }
+}
+
+export async function listCourseAssignments(courseId: string): Promise<Assignment[]> {
+  try {
+    const q = query(
+      collection(db, 'assignments'),
+      where('courseId', '==', courseId),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Assignment, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'assignments');
+  }
+}
+
+export async function createAssignmentRecord(
+  actor: UserProfile,
+  payload: Omit<Assignment, 'id' | 'teacherUid' | 'createdAt' | 'updatedAt'>,
+): Promise<string> {
+  const id = `assign_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await setDoc(doc(db, 'assignments', id), {
+      courseId: payload.courseId,
+      universityId: payload.universityId,
+      teacherUid: actor.uid,
+      title: payload.title.trim().slice(0, 180),
+      ...(payload.titleAm ? { titleAm: payload.titleAm.trim().slice(0, 180) } : {}),
+      instructions: payload.instructions.trim().slice(0, 5000),
+      dueDateIso: payload.dueDateIso.trim().slice(0, 40),
+      maxPoints: Math.max(1, Math.min(1000, Math.round(payload.maxPoints || 100))),
+      status: payload.status,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `assignments/${id}`);
+  }
+}
+
+export async function submitAssignmentWork(
+  student: UserProfile,
+  assignment: Assignment,
+  content: string,
+): Promise<string> {
+  const id = `${assignment.id}_${student.uid}`;
+  try {
+    await setDoc(doc(db, 'submissions', id), {
+      assignmentId: assignment.id,
+      courseId: assignment.courseId,
+      universityId: assignment.universityId,
+      studentUid: student.uid,
+      studentName: student.displayName.slice(0, 120),
+      content: content.trim().slice(0, 10000),
+      status: 'submitted',
+      submittedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `submissions/${id}`);
+  }
+}
+
+export async function gradeSubmissionRecord(
+  teacher: UserProfile,
+  submission: Submission,
+  score: number,
+  feedback: string,
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'submissions', submission.id), {
+      score: Math.max(0, Math.min(1000, Math.round(score))),
+      feedback: feedback.trim().slice(0, 2000),
+      gradedByUid: teacher.uid,
+      status: 'graded',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `submissions/${submission.id}`);
+  }
+}
+
+export async function listAssignmentSubmissions(assignmentId: string): Promise<Submission[]> {
+  try {
+    const q = query(
+      collection(db, 'submissions'),
+      where('assignmentId', '==', assignmentId),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Submission, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'submissions');
+  }
+}
+
+export async function listUserNotifications(uid: string): Promise<NotificationRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', uid),
+      limit(30),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationRecord, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'notifications');
+  }
+}
+
+export async function markNotificationRead(notificationId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'notifications', notificationId), { isRead: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
+  }
+}
+
+export async function getStudentLearningProgress(
+  studentUid: string,
+  courseId: string,
+): Promise<LearningProgress | null> {
+  const id = `${studentUid}_${courseId}`;
+  try {
+    const snap = await getDoc(doc(db, 'learningProgress', id));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<LearningProgress, 'id'>) };
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertLearningProgress(
+  studentUid: string,
+  courseId: string,
+  universityId: string,
+  updates: Pick<LearningProgress, 'masteryScore' | 'completedModules' | 'examsTaken'>,
+): Promise<void> {
+  const id = `${studentUid}_${courseId}`;
+  try {
+    await setDoc(doc(db, 'learningProgress', id), {
+      studentUid,
+      courseId,
+      universityId,
+      masteryScore: Math.max(0, Math.min(100, Math.round(updates.masteryScore))),
+      completedModules: Math.max(0, Math.min(500, Math.round(updates.completedModules))),
+      examsTaken: Math.max(0, Math.min(500, Math.round(updates.examsTaken))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `learningProgress/${id}`);
+  }
+}
+
+export async function recordAiUsageEvent(
+  payload: Omit<AiUsageRecord, 'id' | 'createdAt'>,
+): Promise<void> {
+  try {
+    await addDoc(collection(db, 'aiUsage'), {
+      userUid: payload.userUid,
+      ...(payload.universityId ? { universityId: payload.universityId } : {}),
+      courseId: payload.courseId,
+      agentType: payload.agentType.slice(0, 64),
+      modelName: payload.modelName.slice(0, 64),
+      estimatedTokens: Math.max(0, Math.min(1_000_000, Math.round(payload.estimatedTokens))),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'aiUsage');
   }
 }
 
@@ -489,6 +917,7 @@ export async function seedEthiopianCatalogToFirestore(actor: UserProfile): Promi
         },
       });
     }
+    const chunkOps: { ref: ReturnType<typeof doc>; data: Record<string, unknown> }[] = [];
     for (const m of SEED_MATERIALS) {
       ops.push({
         ref: doc(db, 'materials', m.id),
@@ -504,11 +933,43 @@ export async function seedEthiopianCatalogToFirestore(actor: UserProfile): Promi
           createdAt: serverTimestamp(),
         },
       });
+      const derivedChunks = splitMaterialIntoChunks({
+        id: m.id,
+        courseId: m.courseId,
+        universityId: m.universityId,
+        contentText: m.contentText,
+        pageCount: m.pageCount,
+        authorUid: actor.uid,
+      });
+      for (const chunk of derivedChunks) {
+        chunkOps.push({
+          ref: doc(db, 'materialChunks', chunk.id),
+          data: {
+            materialId: chunk.materialId,
+            courseId: chunk.courseId,
+            universityId: chunk.universityId,
+            chunkIndex: chunk.chunkIndex,
+            pageNumber: chunk.pageNumber,
+            content: chunk.content,
+            keywords: chunk.keywords,
+            authorUid: chunk.authorUid,
+            createdAt: serverTimestamp(),
+          },
+        });
+      }
     }
 
     for (let i = 0; i < ops.length; i += 400) {
       const batch = writeBatch(db);
       for (const op of ops.slice(i, i + 400)) {
+        batch.set(op.ref, op.data);
+      }
+      await batch.commit();
+    }
+
+    for (let i = 0; i < chunkOps.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const op of chunkOps.slice(i, i + 400)) {
         batch.set(op.ref, op.data);
       }
       await batch.commit();

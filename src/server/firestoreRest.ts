@@ -2,7 +2,7 @@ import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { SEED_COURSES, SEED_MATERIALS } from '../lib/seedData';
-import type { Course, LearningMaterial, UserRole } from '../types/academic';
+import type { Course, LearningMaterial, MaterialChunk, UserRole } from '../types/academic';
 import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
   type DecodedFirebaseUser,
@@ -21,6 +21,7 @@ interface FirestoreValue {
   stringValue?: string;
   integerValue?: string | number;
   booleanValue?: boolean;
+  arrayValue?: { values?: FirestoreValue[] };
 }
 
 interface FirestoreDocument {
@@ -37,6 +38,12 @@ function readIntField(fields: Record<string, FirestoreValue> | undefined, key: s
   const raw = fields?.[key]?.integerValue;
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function readStringArrayField(fields: Record<string, FirestoreValue> | undefined, key: string): string[] {
+  const values = fields?.[key]?.arrayValue?.values;
+  if (!Array.isArray(values)) return [];
+  return values.map((v) => (typeof v.stringValue === 'string' ? v.stringValue : '')).filter(Boolean);
 }
 
 export async function verifyFirebaseIdToken(idToken: string): Promise<DecodedFirebaseUser> {
@@ -194,4 +201,54 @@ export async function fetchAuthorizedCourseMaterialsWithToken(
   }
 
   return SEED_MATERIALS.filter((m) => m.courseId === courseId);
+}
+
+export async function fetchAuthorizedCourseChunksWithToken(
+  courseId: string,
+  idToken: string,
+): Promise<MaterialChunk[]> {
+  try {
+    const res = await fetch(`${FIRESTORE_DOC_BASE}:runQuery`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'materialChunks' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'courseId' },
+              op: 'EQUAL',
+              value: { stringValue: courseId },
+            },
+          },
+          limit: 60,
+        },
+      }),
+    });
+
+    if (!res.ok) return [];
+    const rows = (await res.json()) as { document?: FirestoreDocument }[];
+    return rows
+      .filter((r) => Boolean(r.document?.fields))
+      .map((r) => {
+        const d = r.document!;
+        const id = d.name.split('/').pop() || '';
+        return {
+          id,
+          materialId: readStringField(d.fields, 'materialId'),
+          courseId: readStringField(d.fields, 'courseId'),
+          universityId: readStringField(d.fields, 'universityId'),
+          chunkIndex: Math.max(0, readIntField(d.fields, 'chunkIndex', 0)),
+          pageNumber: Math.max(1, readIntField(d.fields, 'pageNumber', 1)),
+          content: readStringField(d.fields, 'content'),
+          keywords: readStringArrayField(d.fields, 'keywords'),
+          authorUid: readStringField(d.fields, 'authorUid'),
+        };
+      });
+  } catch {
+    return [];
+  }
 }
