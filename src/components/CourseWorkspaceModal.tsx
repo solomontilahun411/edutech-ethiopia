@@ -99,6 +99,12 @@ import {
   saveLocalConversationThread,
   sortConversationsNewestFirst,
 } from '../lib/conversationHistory';
+import { downloadTextFile } from '../lib/fileDownload';
+import {
+  buildCourseGradebookRows,
+  buildGradesCsvReport,
+  makeSafeFileSlug,
+} from '../lib/teacherReports';
 import { getCopy } from '../lib/i18n';
 import { TimedExamRunner } from './TimedExamRunner';
 
@@ -2983,15 +2989,40 @@ export const CourseWorkspaceModal: React.FC<CourseWorkspaceModalProps> = ({
                         : 'Review published coursework, submit your work, and inspect graded feedback.'}
                   </p>
                 </div>
-                {canManageMaterials && onCreateAssignment && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateAssignment((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{t.createAssignmentAction}</span>
-                  </button>
+                {canManageMaterials && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rows = buildCourseGradebookRows({
+                          courses: [course],
+                          universities: university ? [university] : [],
+                          assignments: courseAssignments,
+                          submissions,
+                          courseIdFilter: course.id,
+                        });
+                        downloadTextFile(
+                          `${makeSafeFileSlug(course.code)}-grades-report.csv`,
+                          buildGradesCsvReport(rows),
+                          'text/csv;charset=utf-8',
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t.exportGradesCsv}</span>
+                    </button>
+                    {onCreateAssignment && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateAssignment((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t.createAssignmentAction}</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
