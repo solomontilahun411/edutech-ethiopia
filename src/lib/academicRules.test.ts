@@ -6,6 +6,7 @@ import {
   canViewAuditLogs,
   filterCourses,
   filterDepartments,
+  filterExaminationsForQueue,
   formatEnrollmentId,
   normalizeUniversityCode,
   retrieveRelevantMaterials,
@@ -13,12 +14,14 @@ import {
   validateAssignmentInput,
   validateCourseInput,
   validateDepartmentInput,
+  validateExamQuestionEdit,
+  validateExaminationUpdate,
   validateGradeInput,
   validateMaterialInput,
   validateSubmissionInput,
   validateUniversityInput,
 } from './academicRules';
-import type { Course, Department, LearningMaterial } from '../types/academic';
+import type { Course, Department, Examination, LearningMaterial } from '../types/academic';
 
 test('normalizeUniversityCode enforces uppercase alphanumeric format', () => {
   assert.equal(normalizeUniversityCode(' aau-main 01 '), 'AAU-MAIN_01');
@@ -314,6 +317,96 @@ test('campus visuals map cleanly to unique seeded universities', async () => {
 
   const withPhotos = SEED_UNIVERSITIES.filter((u) => Boolean(getUniversityCampusVisual(u)));
   assert.ok(withPhotos.length >= 20, `Expected at least 20 photo-mapped universities, got ${withPhotos.length}`);
+});
+
+test('validateExamQuestionEdit, validateExaminationUpdate, and filterExaminationsForQueue enforce approval gates', () => {
+  const badQ = validateExamQuestionEdit({
+    id: 'q1',
+    type: 'mcq',
+    prompt: 'Hi',
+    options: ['Only one'],
+    correctAnswer: 'Missing',
+    explanation: '',
+  });
+  assert.equal(badQ.valid, false);
+  assert.ok(badQ.errors.prompt);
+  assert.ok(badQ.errors.options);
+  assert.ok(badQ.errors.correctAnswer);
+
+  const validQ = {
+    id: 'q1',
+    type: 'mcq',
+    prompt: 'What is the time complexity of Dijkstra with a binary heap?',
+    options: ['O((V + E) log V)', 'O(V^3)', 'O(1)', 'O(log V)'],
+    correctAnswer: 'O((V + E) log V)',
+    explanation: 'Priority queue extract-min and relax operations dominate.',
+  };
+  assert.equal(validateExamQuestionEdit(validQ).valid, true);
+
+  assert.equal(
+    validateExaminationUpdate({
+      title: 'Midterm Assessment',
+      questions: [validQ],
+      status: 'approved',
+    }).valid,
+    true,
+  );
+  assert.equal(
+    validateExaminationUpdate({
+      title: 'X',
+      questions: [],
+      status: 'bad_status',
+    }).valid,
+    false,
+  );
+
+  const exams: Examination[] = [
+    {
+      id: 'e_draft',
+      courseId: 'c1',
+      universityId: 'u_aau',
+      title: 'Draft Midterm',
+      difficulty: 'intermediate',
+      language: 'en',
+      status: 'draft',
+      createdByUid: 't1',
+      questions: [validQ],
+    },
+    {
+      id: 'e_approved',
+      courseId: 'c1',
+      universityId: 'u_aau',
+      title: 'Approved Quiz',
+      difficulty: 'introductory',
+      language: 'en',
+      status: 'approved',
+      createdByUid: 't1',
+      questions: [validQ],
+    },
+    {
+      id: 'e_pub',
+      courseId: 'c1',
+      universityId: 'u_aau',
+      title: 'Published Practice',
+      difficulty: 'advanced',
+      language: 'en',
+      status: 'published',
+      createdByUid: 't1',
+      questions: [validQ],
+    },
+  ];
+
+  // Students only ever see published exams regardless of filter
+  assert.deepEqual(
+    filterExaminationsForQueue({ examinations: exams, role: 'student', statusFilter: 'all' }).map((e) => e.id),
+    ['e_pub'],
+  );
+  // Teachers see draft/approved/published in their queue
+  assert.deepEqual(
+    filterExaminationsForQueue({ examinations: exams, role: 'teacher', statusFilter: 'draft' }).map((e) => e.id),
+    ['e_draft'],
+  );
+  assert.equal(filterExaminationsForQueue({ examinations: exams, role: 'admin', statusFilter: 'all' }).length, 3);
 });
 
 
