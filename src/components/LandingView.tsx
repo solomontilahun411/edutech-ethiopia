@@ -4,6 +4,7 @@ import type { Course, Department, LanguageCode, University } from '../types/acad
 import { getCopy, LANGUAGES } from '../lib/i18n';
 import { ETHIOPIAN_COLLEGES, filterCourses, filterDepartments } from '../lib/academicRules';
 import { getUniversityCampusVisual } from '../lib/campusImages';
+import { EduTechLogoMark } from './EduTechLogo';
 
 interface LandingViewProps {
   language: LanguageCode;
@@ -890,7 +891,10 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 mt-8">
         <div className="max-w-7xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-          <span>EduTech Ethiopia — Bilingual Higher Education Platform</span>
+          <div className="inline-flex items-center gap-2.5 font-medium text-slate-700 dark:text-slate-300">
+            <EduTechLogoMark className="w-6 h-6 shrink-0" />
+            <span>EduTech Ethiopia — Bilingual Higher Education Platform</span>
+          </div>
           <span>Addis Ababa · Adama · Jimma · Bahir Dar · Hawassa</span>
         </div>
       </footer>

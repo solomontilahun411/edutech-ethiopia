@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, GitBranch, Layers, Shield, Terminal } from 'lucide-react';
 import type { LanguageCode } from '../types/academic';
+import { EduTechLogoMark } from './EduTechLogo';
 
 interface ArchitectureDocsViewProps {
   language: LanguageCode;
@@ -23,9 +24,12 @@ export const ArchitectureDocsView: React.FC<ArchitectureDocsViewProps> = ({ lang
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{language === 'am' ? 'ወደ መነሻ ተመለስ' : 'Back to Platform'}</span>
             </button>
-            <h1 className="font-display text-3xl font-bold text-[#0F2D52] dark:text-white">
-              EduTech Ethiopia — System Architecture & Blueprint Suite
-            </h1>
+            <div className="flex items-center gap-3">
+              <EduTechLogoMark className="w-9 h-9 shrink-0" />
+              <h1 className="font-display text-3xl font-bold text-[#0F2D52] dark:text-white">
+                EduTech Ethiopia — System Architecture & Blueprint Suite
+              </h1>
+            </div>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
               Production engineering specifications, 23-entity database model, 7-agent orchestrator, and 100+ commit GitHub workflow.
             </p>
