@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Bell, Menu, X } from 'lucide-react';
 import type { LanguageCode } from '../types/academic';
 import { getCopy } from '../lib/i18n';
+import { EduTechLogoMark } from './EduTechLogo';
 
 interface TopNavProps {
   language: LanguageCode;
@@ -32,7 +33,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   return (
     <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
-        {/* Zone 1: Single-line Brand wordmark */}
+        {/* Zone 1: Single-line Brand mark & wordmark */}
         <a
           href="#top"
           onClick={(e) => {
@@ -40,9 +41,10 @@ export const TopNav: React.FC<TopNavProps> = ({
             setMobileMenuOpen(false);
             onNavigateLanding();
           }}
-          className="font-display text-lg font-bold tracking-tight text-[#0F2D52] dark:text-white whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-[#0F2D52] dark:text-white whitespace-nowrap shrink-0"
         >
-          {t.brand}
+          <EduTechLogoMark className="w-7 h-7 shrink-0" />
+          <span>{t.brand}</span>
         </a>
 
         {/* Zone 2: 5 concise single-line text links */}
