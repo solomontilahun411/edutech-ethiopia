@@ -27,6 +27,7 @@
 - [x] Implement server-side `/api/ai/exam` structured practice exam generation
 - [x] Add PDF/DOCX/PPTX binary extraction with `[Page N]` / `[Slide N]` citation mapping (`/api/materials/extract`)
 - [x] Add interactive timed exam runner, AI/offline rubric grading (`/api/ai/grade-exam`), and offline attempt auto-sync
+- [x] Add persistent multi-thread AI Tutor conversation history, thread deletion, and Markdown export (`src/lib/conversationHistory.ts`)
 - [x] Add semantic vector indexing via `gemini-embedding-2` + hybrid course-scoped RAG
 
 ## Phase 6: Advanced Agentic Workflows
@@ -40,7 +41,7 @@
 ## Phase 8: Offline PWA & Mobile Readiness
 - [x] Configure installable PWA (`vite-plugin-pwa`, offline detection banner, branded PNG icons)
 - [x] Implement Offline Study Packs caching and Markdown export (`src/lib/offlineStudyPacks.ts`)
-- [ ] Initialize Expo mobile workspace sharing REST/Auth contracts
+- [x] Initialize Expo mobile workspace sharing REST/Auth contracts (`mobile/`)
 
 ## Phase 9: Testing, CI/CD & Production Deployment
 - [x] Unit-test academic validation, RBAC, RAG isolation, offline packs, checkpoints, and API routes
