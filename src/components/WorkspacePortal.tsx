@@ -12,8 +12,10 @@ import {
   ClipboardList,
   Compass,
   Database,
+  Download,
   FileCheck2,
   FileText,
+  HardDrive,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -67,6 +69,12 @@ import {
 } from '../lib/learningAnalytics';
 import { getCopy, LANGUAGES } from '../lib/i18n';
 import { getUniversityCampusVisual } from '../lib/campusImages';
+import {
+  exportStudyPackMarkdown,
+  formatPackSizeKb,
+  type OfflineStudyPack,
+} from '../lib/offlineStudyPacks';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type WorkspaceTab =
   | 'overview'
@@ -98,6 +106,7 @@ interface WorkspacePortalProps {
   aiUsage: AiUsageRecord[];
   usersList: UserProfile[];
   auditLogs: AuditLogEntry[];
+  offlinePacks?: OfflineStudyPack[];
   previewRole: UserRole;
   requestedTab?: WorkspaceTab;
   onClearRequestedTab?: () => void;
@@ -130,6 +139,9 @@ interface WorkspacePortalProps {
     },
   ) => Promise<void>;
   onDeleteExamination: (examId: string) => Promise<void>;
+  onSaveOfflinePack?: (course: Course) => void;
+  onRemoveOfflinePack?: (courseId: string) => void;
+  onOpenOfflinePack?: (pack: OfflineStudyPack) => void;
   onOpenCourse: (course: Course, tab?: 'tutor' | 'materials' | 'exam' | 'assignments') => void;
   onOpenExam: (course: Course, examId: string) => void;
   onMarkNotificationRead: (notificationId: string) => Promise<void>;
@@ -155,6 +167,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   aiUsage,
   usersList,
   auditLogs,
+  offlinePacks = [],
   previewRole,
   requestedTab,
   onClearRequestedTab,
@@ -172,6 +185,9 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   onUpdateUserRole,
   onUpdateExamination,
   onDeleteExamination,
+  onSaveOfflinePack,
+  onRemoveOfflinePack,
+  onOpenOfflinePack,
   onOpenCourse,
   onOpenExam,
   onMarkNotificationRead,
@@ -267,9 +283,23 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   const effectiveRole: UserRole = isSignedIn ? activeUser.role : previewRole;
 
   const enrolledIds = useMemo(() => new Set(enrollments.map((e) => e.courseId)), [enrollments]);
+  const offlinePackIds = useMemo(() => new Set(offlinePacks.map((p) => p.courseId)), [offlinePacks]);
   const univMap = useMemo(() => new Map(universities.map((u) => [u.id, u])), [universities]);
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
   const courseMap = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
+
+  function handleDownloadPackMarkdown(pack: OfflineStudyPack) {
+    const md = exportStudyPackMarkdown(pack, language);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${pack.courseCode.toLowerCase()}-study-pack.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 
   const unreadNotificationsCount = useMemo(
     () => countUnreadNotifications(notifications),
@@ -932,7 +962,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTab('assignments')}
-                    className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer"
+                    className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer whitespace-nowrap shrink-0"
                   >
                     {t.portalAssignments} →
                   </button>
@@ -998,7 +1028,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('courses')}
-                  className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer"
+                  className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer whitespace-nowrap shrink-0"
                 >
                   Browse All Courses →
                 </button>
@@ -1029,6 +1059,101 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
               </div>
             </div>
 
+            {/* Offline Study Packs Card */}
+            <div
+              id="offline-library-card"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <HardDrive className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <h2 className="font-display text-base font-semibold">{t.offlineLibraryHeading}</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t.offlineLibrarySubheading}
+                    </p>
+                  </div>
+                </div>
+                <span className="font-mono-tabular text-xs font-semibold text-[#0D9488]">
+                  {offlinePacks.length} {language === 'am' ? 'ጥቅሎች' : 'cached'}
+                </span>
+              </div>
+
+              {offlinePacks.length === 0 ? (
+                <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+                  <span>
+                    {language === 'am'
+                      ? 'ማንኛውንም ኮርስ ከፍተው "ከመስመር ውጭ አስቀምጥ" በመጫን ያለ ኢንተርኔት ለማጥናት ማስቀመጥ ይችላሉ።'
+                      : 'Open any course or click "Save Offline Pack" in the Courses catalog to cache lecture notes and practice exams on this device.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('courses')}
+                    className="px-3 py-1.5 font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    {t.portalCourses} →
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {offlinePacks.map((pack) => (
+                    <div
+                      key={pack.courseId}
+                      className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-col justify-between gap-3"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between text-[11px] font-mono-tabular text-slate-500">
+                          <span className="font-semibold text-[#0F2D52] dark:text-[#2dd4bf]">
+                            {pack.courseCode}
+                          </span>
+                          <span>{formatPackSizeKb(pack.estimatedBytes)}</span>
+                        </div>
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5 truncate">
+                          {language === 'am' && pack.courseTitleAm ? pack.courseTitleAm : pack.courseTitle}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                          {pack.materials.length} {language === 'am' ? 'ሰነዶች' : 'materials'} ·{' '}
+                          {pack.examinations.length} {language === 'am' ? 'ፈተናዎች' : 'exams'} ·{' '}
+                          {pack.assignments.length} {language === 'am' ? 'ሥራዎች' : 'assignments'}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                        <div className="flex items-center gap-2">
+                          {onOpenOfflinePack && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenOfflinePack(pack)}
+                              className="px-2.5 py-1 text-xs font-medium bg-[#0F2D52] hover:bg-[#163d6e] text-white rounded-md cursor-pointer"
+                            >
+                              {language === 'am' ? 'ክፈት' : 'Open Offline'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadPackMarkdown(pack)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-900 rounded-md cursor-pointer"
+                          >
+                            <Download className="w-3 h-3 text-[#0D9488]" aria-hidden="true" />
+                            <span>.md</span>
+                          </button>
+                        </div>
+                        {onRemoveOfflinePack && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveOfflinePack(pack.courseId)}
+                            aria-label={`${t.removeOfflinePack} ${pack.courseCode}`}
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Ethiopian Partner University Campuses Visual Showcase */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1045,7 +1170,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('universities')}
-                  className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer"
+                  className="text-xs font-medium text-[#0D9488] hover:underline cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {language === 'am' ? 'ሁሉንም ዩኒቨርሲቲዎች እይ →' : 'View All Universities →'}
                 </button>
@@ -1764,6 +1889,27 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                             {t.portalAssignments} ({assignments.filter((a) => a.courseId === course.id).length})
                           </span>
                         </button>
+                        {onSaveOfflinePack && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              offlinePackIds.has(course.id) && onRemoveOfflinePack
+                                ? onRemoveOfflinePack(course.id)
+                                : onSaveOfflinePack(course)
+                            }
+                            aria-pressed={offlinePackIds.has(course.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border rounded-lg cursor-pointer whitespace-nowrap ${
+                              offlinePackIds.has(course.id)
+                                ? 'border-[#0D9488] bg-[#0D9488]/10 text-[#0D9488]'
+                                : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>
+                              {offlinePackIds.has(course.id) ? t.offlinePackSaved : t.saveOfflinePack}
+                            </span>
+                          </button>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -2546,6 +2692,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
                   ))}
                 </div>
               </div>
+              <PWAInstallButton language={language} variant="panel" />
             </div>
           </div>
         )}

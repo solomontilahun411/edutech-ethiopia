@@ -1,0 +1,62 @@
+name: EduTech Ethiopia CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'phase-*'
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify-and-build:
+    name: Typecheck, Unit & API Tests, Rules Lint, Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Run unit, offline cache, agent checkpoint, security & API tests
+        run: >
+          ./node_modules/.bin/tsx --test
+          src/lib/academicRules.test.ts
+          src/lib/chunking.test.ts
+          src/lib/learningAnalytics.test.ts
+          src/lib/campusImages.test.ts
+          src/lib/offlineStudyPacks.test.ts
+          src/lib/agentCheckpoints.test.ts
+          src/server/security.test.ts
+          src/server/api.test.ts
+
+      - name: Lint Firestore security rules
+        run: ./node_modules/.bin/eslint firestore.rules
+
+      - name: Build production Vite + PWA bundle
+        run: npm run build
+
+      - name: Verify Docker image build
+        run: |
+          if [ -f Dockerfile ]; then
+            docker build -t edutech-ethiopia:ci .
+          else
+            docker build -f docker/app.dockerfile -t edutech-ethiopia:ci .
+          fi

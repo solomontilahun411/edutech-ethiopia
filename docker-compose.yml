@@ -1,0 +1,27 @@
+services:
+  edutech-web:
+    build:
+      context: .
+      dockerfile: docker/app.dockerfile
+    container_name: edutech-ethiopia-web
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      FIREBASE_PROJECT_ID: "${FIREBASE_PROJECT_ID:-gen-lang-client-0965405957}"
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost:3000}"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

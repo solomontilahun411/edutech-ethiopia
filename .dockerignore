@@ -1,0 +1,12 @@
+node_modules
+dist
+dev-dist
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.playwright-cli
+.aistudio
+coverage
+*.log

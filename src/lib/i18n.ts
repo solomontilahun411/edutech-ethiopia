@@ -92,6 +92,13 @@ export const COPY = {
     semanticSearchPlaceholder: 'Search course materials by concept or Amharic/English keyword...',
     semanticSearchAction: 'Semantic Search',
     groundedEvidenceHeading: 'Grounded Course Passages',
+    saveOfflinePack: 'Save Offline Pack',
+    offlinePackSaved: 'Saved Offline',
+    removeOfflinePack: 'Remove Offline Copy',
+    offlineLibraryHeading: 'Offline Study Packs',
+    offlineLibrarySubheading: 'Cached lecture notes and published practice exams available without internet access.',
+    agentCheckpointHeading: 'Study Session Checkpoint',
+    resetCheckpointAction: 'Reset Checkpoint',
   },
   am: {
     brand: 'EduTech Ethiopia',
@@ -177,6 +184,13 @@ export const COPY = {
     semanticSearchPlaceholder: 'የኮርሱን ሰነዶች በጽንሰ-ሀሳብ ወይም በአማርኛ/እንግሊዝኛ ይፈልጉ...',
     semanticSearchAction: 'ትርጉም-ተኮር ፍለጋ',
     groundedEvidenceHeading: 'የመልሱ መሠረት የሆኑ የኮርስ ምንባቦች',
+    saveOfflinePack: 'ከመስመር ውጭ አስቀምጥ',
+    offlinePackSaved: 'ከመስመር ውጭ ተቀምጧል',
+    removeOfflinePack: 'ከመስመር ውጭ አጥፋ',
+    offlineLibraryHeading: 'ከመስመር ውጭ የጥናት ጥቅሎች',
+    offlineLibrarySubheading: 'ያለ ኢንተርኔት ለማንበብና ለመለማመድ የተቀመጡ የትምህርት ሰነዶች እና የታተሙ ፈተናዎች።',
+    agentCheckpointHeading: 'የጥናት ሂደት መዝገብ (Checkpoint)',
+    resetCheckpointAction: 'ሂደት ዳግም አስጀምር',
   },
 } as const;
 

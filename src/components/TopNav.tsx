@@ -3,6 +3,7 @@ import { Bell, Menu, X } from 'lucide-react';
 import type { LanguageCode } from '../types/academic';
 import { getCopy } from '../lib/i18n';
 import { EduTechLogoMark } from './EduTechLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopNavProps {
   language: LanguageCode;
@@ -106,8 +107,9 @@ export const TopNav: React.FC<TopNavProps> = ({
           </button>
         </nav>
 
-        {/* Zone 3: Primary CTA + Notifications button (+ mobile drawer toggle below md) */}
+        {/* Zone 3: Install App + Notifications + Primary CTA (+ mobile drawer toggle below md) */}
         <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton language={language} variant="compact" />
           {onOpenNotifications && (
             <button
               type="button"

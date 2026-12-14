@@ -361,17 +361,29 @@ test('semantic search and AI tutor use hybrid vector ranking while enforcing cou
         },
         body: JSON.stringify({
           courseId: 'course_aau_algo',
-          message: 'Explain shortest path routing',
+          message: 'Give me a practice quiz on shortest path routing',
           language: 'en',
+          checkpointState: {
+            threadId: 'stu_1_course_aau_algo',
+            courseId: 'course_aau_algo',
+            currentStep: 'explain',
+            activeAgent: 'AI Tutor Agent',
+            coveredConcepts: ['Greedy Relaxation'],
+            turnCount: 1,
+          },
         }),
       });
       assert.equal(tutorRes.status, 200);
       const tutorJson = (await tutorRes.json()) as {
         retrievalMode: string;
         groundedPassages: { title: string }[];
+        checkpointState?: { currentStep: string; turnCount: number; coveredConcepts: string[] };
       };
       assert.equal(tutorJson.retrievalMode, 'semantic-hybrid');
       assert.ok(tutorJson.groundedPassages.length >= 1);
+      assert.equal(tutorJson.checkpointState?.currentStep, 'practice');
+      assert.equal(tutorJson.checkpointState?.turnCount, 2);
+      assert.ok(tutorJson.checkpointState?.coveredConcepts.includes('Greedy Relaxation'));
     },
   );
 });

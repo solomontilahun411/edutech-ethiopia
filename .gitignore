@@ -8,4 +8,5 @@ coverage/
 !.env.example
 .aistudio/
 .playwright-cli/
+dev-dist/
 

@@ -1,4 +1,11 @@
 import express from 'express';
+import {
+  advanceAgentCheckpoint,
+  buildCheckpointPromptContext,
+  createInitialCheckpoint,
+  sanitizeCheckpointState,
+  type StudyGraphNode,
+} from '../../lib/agentCheckpoints';
 import { retrieveRelevantMaterials } from '../../lib/academicRules';
 import { hybridRankMaterialChunks, splitMaterialIntoChunks } from '../../lib/chunking';
 import type { Course, GroundedPassage, LearningMaterial, MaterialChunk } from '../../types/academic';
@@ -285,6 +292,18 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
 
       const wrappedMaterials = wrapUntrustedReferenceMaterial(context.referenceItems);
       const universityName = sanitizePromptInput(req.body?.universityName, 160);
+      const incomingCheckpoint =
+        sanitizeCheckpointState(req.body?.checkpointState, course.id, caller.uid) ??
+        createInitialCheckpoint(caller.uid, course.id, language);
+      const rawRequestedStep = req.body?.requestedStep;
+      const requestedStep: StudyGraphNode | undefined =
+        rawRequestedStep === 'diagnose' ||
+        rawRequestedStep === 'explain' ||
+        rawRequestedStep === 'practice' ||
+        rawRequestedStep === 'review'
+          ? rawRequestedStep
+          : undefined;
+      const checkpointContext = buildCheckpointPromptContext(incomingCheckpoint);
 
       const output = await deps.runTutorAi({
         message,
@@ -294,12 +313,24 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
         language,
         agentMode,
         wrappedMaterials,
+        checkpointContext,
+      });
+
+      const nextCheckpoint = advanceAgentCheckpoint(incomingCheckpoint, {
+        userQuery: message,
+        assistantAnswer: output.answer,
+        agentUsed: output.agentUsed,
+        citations: output.citations,
+        followUpPrompts: output.followUpPrompts,
+        requestedStep,
+        language,
       });
 
       res.json({
         ...output,
         retrievalMode: context.retrievalMode,
         groundedPassages: context.groundedPassages,
+        checkpointState: nextCheckpoint,
       });
     } catch (error: unknown) {
       console.error('AI tutor route error:', error);

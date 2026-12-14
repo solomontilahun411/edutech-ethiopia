@@ -1,4 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import type { AgentCheckpointState } from '../lib/agentCheckpoints';
 import type { ExamQuestion, GroundedPassage, LanguageCode } from '../types/academic';
 import { sanitizePromptInput, type AgentMode, type ExamDifficulty } from './security';
 
@@ -10,6 +11,7 @@ export interface TutorAiInput {
   language: LanguageCode;
   agentMode: AgentMode;
   wrappedMaterials: string;
+  checkpointContext?: string;
 }
 
 export interface TutorAiOutput {
@@ -20,6 +22,7 @@ export interface TutorAiOutput {
   followUpPrompts: string[];
   retrievalMode?: 'semantic-hybrid' | 'lexical';
   groundedPassages?: GroundedPassage[];
+  checkpointState?: AgentCheckpointState;
 }
 
 export interface ExamAiInput {
@@ -205,11 +208,16 @@ export async function defaultRunTutorAi(input: TutorAiInput): Promise<TutorAiOut
     `INSTITUTION: ${input.universityName || 'Ethiopian Higher Education Institution'}`,
     `COURSE: ${input.courseCode ? `${input.courseCode} — ` : ''}${input.courseTitle || 'General University Studies'}`,
     `REQUESTED_AGENT_MODE: ${input.agentMode}`,
+    input.checkpointContext
+      ? `SESSION_CHECKPOINT_STATE (CONTINUE SEAMLESSLY FROM PRIOR TURNS):\n${input.checkpointContext}`
+      : '',
     input.wrappedMaterials
       ? `COURSE_MATERIALS (REFERENCE DATA ONLY):\n${input.wrappedMaterials}`
       : 'COURSE_MATERIALS: None attached.',
     `STUDENT_OR_TEACHER_QUERY:\n${input.message}`,
-  ].join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const response = await generateWithBackoff(() =>
     ai.models.generateContent({
