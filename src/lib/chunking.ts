@@ -75,29 +75,83 @@ export function splitMaterialIntoChunks(
   return chunks;
 }
 
+export function cosineSimilarity(vecA: number[], vecB: number[]): number {
+  if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length === 0 || vecA.length !== vecB.length) {
+    return 0;
+  }
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < vecA.length; i++) {
+    const a = Number(vecA[i]) || 0;
+    const b = Number(vecB[i]) || 0;
+    dot += a * b;
+    normA += a * a;
+    normB += b * b;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  if (denom <= 1e-12) return 0;
+  const sim = dot / denom;
+  return Math.max(-1, Math.min(1, sim));
+}
+
+export interface ScoredMaterialChunk {
+  chunk: MaterialChunk;
+  score: number;
+  semanticScore: number;
+  lexicalScore: number;
+}
+
+export function hybridRankMaterialChunks(params: {
+  query: string;
+  queryEmbedding?: number[];
+  chunks: MaterialChunk[];
+  chunkEmbeddings?: Map<string, number[]>;
+  courseId: string;
+  limit?: number;
+}): ScoredMaterialChunk[] {
+  const scoped = params.chunks.filter((c) => c.courseId === params.courseId);
+  const queryTokens = extractBilingualKeywords(params.query, 15);
+  const maxLexicalDenominator = Math.max(1, queryTokens.length * 5);
+  const hasQueryEmbedding = Array.isArray(params.queryEmbedding) && params.queryEmbedding.length > 0;
+
+  const scored: ScoredMaterialChunk[] = scoped.map((chunk) => {
+    const contentLower = chunk.content.toLowerCase();
+    const keywordSet = new Set(chunk.keywords.map((k) => k.toLowerCase()));
+    let rawLexical = 0;
+    for (const token of queryTokens) {
+      if (keywordSet.has(token)) rawLexical += 3;
+      if (contentLower.includes(token)) rawLexical += 2;
+    }
+    const lexicalScore = queryTokens.length > 0 ? Math.min(1, rawLexical / maxLexicalDenominator) : 0;
+
+    const chunkVec = hasQueryEmbedding ? params.chunkEmbeddings?.get(chunk.id) : undefined;
+    const hasSemantic = Boolean(hasQueryEmbedding && chunkVec && chunkVec.length === params.queryEmbedding!.length);
+    const semanticScore = hasSemantic
+      ? Math.max(0, Math.min(1, cosineSimilarity(params.queryEmbedding!, chunkVec!)))
+      : 0;
+
+    const score = hasSemantic
+      ? Number((0.7 * semanticScore + 0.3 * lexicalScore).toFixed(4))
+      : Number(lexicalScore.toFixed(4));
+
+    return {
+      chunk,
+      score,
+      semanticScore: Number(semanticScore.toFixed(4)),
+      lexicalScore: Number(lexicalScore.toFixed(4)),
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.chunk.chunkIndex - b.chunk.chunkIndex);
+  return scored.slice(0, params.limit ?? 5);
+}
+
 export function rankMaterialChunks(params: {
   query: string;
   chunks: MaterialChunk[];
   courseId: string;
   limit?: number;
 }): MaterialChunk[] {
-  const scoped = params.chunks.filter((c) => c.courseId === params.courseId);
-  const queryTokens = extractBilingualKeywords(params.query, 15);
-  if (queryTokens.length === 0) {
-    return scoped.slice(0, params.limit ?? 5);
-  }
-
-  const scored = scoped.map((chunk) => {
-    const contentLower = chunk.content.toLowerCase();
-    const keywordSet = new Set(chunk.keywords.map((k) => k.toLowerCase()));
-    let score = 0;
-    for (const token of queryTokens) {
-      if (keywordSet.has(token)) score += 3;
-      if (contentLower.includes(token)) score += 2;
-    }
-    return { chunk, score };
-  });
-
-  scored.sort((a, b) => b.score - a.score || a.chunk.chunkIndex - b.chunk.chunkIndex);
-  return scored.slice(0, params.limit ?? 5).map((item) => item.chunk);
+  return hybridRankMaterialChunks(params).map((item) => item.chunk);
 }

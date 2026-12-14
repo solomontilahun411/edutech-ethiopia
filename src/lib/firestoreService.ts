@@ -612,6 +612,31 @@ export async function saveCourseExamination(
   }
 }
 
+function mapFirestoreExamDoc(
+  id: string,
+  raw: Omit<Examination, 'id' | 'questions'> & { questionsJson?: string },
+): Examination {
+  let questions: Examination['questions'] = [];
+  try {
+    questions = raw.questionsJson ? (JSON.parse(raw.questionsJson) as Examination['questions']) : [];
+  } catch {
+    questions = [];
+  }
+  return {
+    id,
+    courseId: raw.courseId,
+    universityId: raw.universityId,
+    title: raw.title,
+    difficulty: raw.difficulty,
+    language: raw.language,
+    status: raw.status,
+    createdByUid: raw.createdByUid,
+    questions,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+}
+
 export async function listCourseExaminations(
   courseId: string,
   actor?: Pick<UserProfile, 'role' | 'universityId'>,
@@ -633,31 +658,108 @@ export async function listCourseExaminations(
 
     const snap = await getDocs(q);
     return snap.docs
-      .map((d) => {
-        const raw = d.data() as Omit<Examination, 'id' | 'questions'> & { questionsJson?: string };
-        let questions: Examination['questions'] = [];
-        try {
-          questions = raw.questionsJson ? (JSON.parse(raw.questionsJson) as Examination['questions']) : [];
-        } catch {
-          questions = [];
-        }
-        return {
-          id: d.id,
-          courseId: raw.courseId,
-          universityId: raw.universityId,
-          title: raw.title,
-          difficulty: raw.difficulty,
-          language: raw.language,
-          status: raw.status,
-          createdByUid: raw.createdByUid,
-          questions,
-          createdAt: raw.createdAt,
-          updatedAt: raw.updatedAt,
-        };
-      })
+      .map((d) => mapFirestoreExamDoc(d.id, d.data() as Omit<Examination, 'id' | 'questions'> & { questionsJson?: string }))
       .filter((exam) => exam.courseId === courseId);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'exams');
+  }
+}
+
+export async function listExaminationsForUser(
+  actor: Pick<UserProfile, 'role' | 'universityId'>,
+  enrolledCourseIds: string[],
+): Promise<Examination[]> {
+  try {
+    if (actor.role === 'super_admin') {
+      const q = query(collection(db, 'exams'), limit(150));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) =>
+        mapFirestoreExamDoc(d.id, d.data() as Omit<Examination, 'id' | 'questions'> & { questionsJson?: string }),
+      );
+    }
+
+    if ((actor.role === 'teacher' || actor.role === 'admin') && actor.universityId) {
+      const q = query(
+        collection(db, 'exams'),
+        where('universityId', '==', actor.universityId),
+        limit(100),
+      );
+      const snap = await getDocs(q);
+      return snap.docs.map((d) =>
+        mapFirestoreExamDoc(d.id, d.data() as Omit<Examination, 'id' | 'questions'> & { questionsJson?: string }),
+      );
+    }
+
+    const uniqueCourseIds = Array.from(new Set(enrolledCourseIds.filter(Boolean)));
+    if (uniqueCourseIds.length === 0) return [];
+
+    const results: Examination[] = [];
+    for (let i = 0; i < uniqueCourseIds.length; i += 10) {
+      const batchIds = uniqueCourseIds.slice(i, i + 10);
+      const q = query(
+        collection(db, 'exams'),
+        where('courseId', 'in', batchIds),
+        where('status', '==', 'published'),
+        limit(60),
+      );
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        results.push(
+          mapFirestoreExamDoc(d.id, d.data() as Omit<Examination, 'id' | 'questions'> & { questionsJson?: string }),
+        );
+      }
+    }
+    return results;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'exams');
+  }
+}
+
+export async function updateExaminationRecord(
+  actor: UserProfile,
+  examId: string,
+  updates: {
+    title?: string;
+    difficulty?: Examination['difficulty'];
+    language?: 'en' | 'am';
+    status?: Examination['status'];
+    questions?: Examination['questions'];
+  },
+): Promise<void> {
+  try {
+    const patch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof updates.title === 'string') {
+      patch.title = updates.title.trim().slice(0, 180);
+    }
+    if (updates.difficulty) {
+      patch.difficulty = updates.difficulty;
+    }
+    if (updates.language) {
+      patch.language = updates.language;
+    }
+    if (updates.status) {
+      patch.status = updates.status;
+    }
+    if (Array.isArray(updates.questions)) {
+      patch.questionsJson = JSON.stringify(updates.questions).slice(0, 30000);
+    }
+
+    await updateDoc(doc(db, 'exams', examId), patch);
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: updates.status ? 'UPDATE_EXAM_STATUS' : 'UPDATE_EXAM_QUESTIONS',
+      targetType: 'exam',
+      targetId: examId,
+      details: updates.status
+        ? `Transitioned examination ${examId} to status ${updates.status}`
+        : `Edited examination questions/metadata for ${examId}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `exams/${examId}`);
   }
 }
 
@@ -666,22 +768,26 @@ export async function updateExaminationStatus(
   examId: string,
   status: Examination['status'],
 ): Promise<void> {
+  await updateExaminationRecord(actor, examId, { status });
+}
+
+export async function deleteExaminationRecord(
+  actor: UserProfile,
+  examId: string,
+): Promise<void> {
   try {
-    await updateDoc(doc(db, 'exams', examId), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
+    await deleteDoc(doc(db, 'exams', examId));
     await recordAuditLog({
       actorUid: actor.uid,
       actorEmail: actor.email,
       actorRole: actor.role,
-      action: 'UPDATE_EXAM_STATUS',
+      action: 'DELETE_EXAM',
       targetType: 'exam',
       targetId: examId,
-      details: `Updated examination status to ${status}`,
+      details: `Removed examination ${examId}`,
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `exams/${examId}`);
+    handleFirestoreError(error, OperationType.DELETE, `exams/${examId}`);
   }
 }
 

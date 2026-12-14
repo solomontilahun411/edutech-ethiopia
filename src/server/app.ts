@@ -35,6 +35,7 @@ import {
   verifyFirebaseIdToken,
 } from './firestoreRest';
 import {
+  defaultEmbedTexts,
   defaultRunExamAi,
   defaultRunPdfExtractAi,
   defaultRunTutorAi,
@@ -116,6 +117,7 @@ export interface ApiAppDeps {
   ) => Promise<{ ok: boolean; status: number; errorMessage?: string }>;
   listAuditLogs?: (idToken: string) => Promise<AuditLogEntry[]>;
   taskQueue?: AsyncTaskQueue;
+  embedTexts?: (texts: string[]) => Promise<number[][]>;
   runTutorAi?: (input: TutorAiInput) => Promise<TutorAiOutput>;
   runExamAi?: (input: ExamAiInput) => Promise<ExamAiOutput>;
   runPdfExtractAi?: (input: PdfExtractAiInput) => Promise<PdfExtractAiOutput>;
@@ -189,6 +191,7 @@ export function createApiApp(deps: ApiAppDeps = {}): express.Express {
       checkEnrollment,
       fetchCourseMaterials,
       fetchCourseChunks,
+      embedTexts: deps.embedTexts ?? defaultEmbedTexts,
       runTutorAi: deps.runTutorAi ?? defaultRunTutorAi,
       runExamAi: deps.runExamAi ?? defaultRunExamAi,
       runPdfExtractAi: deps.runPdfExtractAi ?? defaultRunPdfExtractAi,

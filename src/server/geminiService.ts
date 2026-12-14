@@ -1,5 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import type { ExamQuestion, LanguageCode } from '../types/academic';
+import type { ExamQuestion, GroundedPassage, LanguageCode } from '../types/academic';
 import { sanitizePromptInput, type AgentMode, type ExamDifficulty } from './security';
 
 export interface TutorAiInput {
@@ -18,6 +18,8 @@ export interface TutorAiOutput {
   citations: string[];
   evaluationStatus: 'verified' | 'revised' | 'needs_review' | 'pending_review';
   followUpPrompts: string[];
+  retrievalMode?: 'semantic-hybrid' | 'lexical';
+  groundedPassages?: GroundedPassage[];
 }
 
 export interface ExamAiInput {
@@ -33,6 +35,8 @@ export interface ExamAiInput {
 export interface ExamAiOutput {
   examTitle: string;
   questions: ExamQuestion[];
+  retrievalMode?: 'semantic-hybrid' | 'lexical';
+  groundedPassages?: GroundedPassage[];
 }
 
 export interface PdfExtractAiInput {
@@ -394,4 +398,64 @@ export async function defaultRunPdfExtractAi(input: PdfExtractAiInput): Promise<
     pageCount: Math.max(1, Math.min(500, parsedPages)),
     contentText: extractedContent,
   };
+}
+
+const EMBEDDING_CACHE_MAX = 400;
+const embeddingVectorCache = new Map<string, number[]>();
+
+function computeTextCacheKey(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`;
+}
+
+export async function defaultEmbedTexts(texts: string[]): Promise<number[][]> {
+  const cleaned = texts.map((t) => sanitizePromptInput(t, 2400)).filter(Boolean);
+  if (cleaned.length === 0) return [];
+  if (!process.env.GEMINI_API_KEY) {
+    return [];
+  }
+
+  const results: (number[] | null)[] = cleaned.map((t) => {
+    const key = computeTextCacheKey(t);
+    return embeddingVectorCache.get(key) ?? null;
+  });
+
+  const missingIndices: number[] = [];
+  const missingTexts: string[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    if (!results[i]) {
+      missingIndices.push(i);
+      missingTexts.push(cleaned[i]);
+    }
+  }
+
+  if (missingTexts.length > 0) {
+    const ai = getGenAI();
+    const response = await withTimeout(
+      ai.models.embedContent({
+        model: 'gemini-embedding-2',
+        contents: missingTexts,
+      }),
+      10_000,
+    );
+    const embeddings = response.embeddings ?? [];
+    for (let j = 0; j < missingIndices.length; j++) {
+      const vec = embeddings[j]?.values;
+      if (Array.isArray(vec) && vec.length > 0) {
+        const idx = missingIndices[j];
+        results[idx] = vec;
+        if (embeddingVectorCache.size >= EMBEDDING_CACHE_MAX) {
+          const oldestKey = embeddingVectorCache.keys().next().value;
+          if (oldestKey) embeddingVectorCache.delete(oldestKey);
+        }
+        embeddingVectorCache.set(computeTextCacheKey(cleaned[idx]), vec);
+      }
+    }
+  }
+
+  return results.map((vec) => vec ?? []);
 }

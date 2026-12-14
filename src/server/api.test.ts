@@ -312,3 +312,66 @@ test('academic coursework, grading, notifications, audit logs, and task queue en
     assert.equal(otherUserCheck.status, 403);
   });
 });
+
+test('semantic search and AI tutor use hybrid vector ranking while enforcing course isolation', async () => {
+  await withModularTestServer(
+    {
+      embedTexts: async (texts) => texts.map((_, idx) => (idx === 0 ? [1, 0] : [0.95, 0.05])),
+      runTutorAi: async (input) => ({
+        answer: `Grounded answer for ${input.courseCode}`,
+        agentUsed: 'AI Tutor Agent',
+        citations: ['Graph Algorithms Notes [Page 1]'],
+        evaluationStatus: 'verified',
+        followUpPrompts: ['Next question?'],
+      }),
+    },
+    async (baseUrl) => {
+      const deniedSearch = await fetch(`${baseUrl}/api/ai/semantic-search`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-student-unenrolled',
+        },
+        body: JSON.stringify({ courseId: 'course_aau_algo', query: 'shortest path routing' }),
+      });
+      assert.equal(deniedSearch.status, 403);
+
+      const allowedSearch = await fetch(`${baseUrl}/api/ai/semantic-search`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-student-enrolled',
+        },
+        body: JSON.stringify({ courseId: 'course_aau_algo', query: 'shortest path routing', limit: 3 }),
+      });
+      assert.equal(allowedSearch.status, 200);
+      const searchJson = (await allowedSearch.json()) as {
+        retrievalMode: string;
+        passages: { title: string; retrievalMode: string }[];
+      };
+      assert.equal(searchJson.retrievalMode, 'semantic-hybrid');
+      assert.ok(searchJson.passages.length >= 1);
+      assert.equal(searchJson.passages[0].retrievalMode, 'semantic-hybrid');
+
+      const tutorRes = await fetch(`${baseUrl}/api/ai/tutor`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-student-enrolled',
+        },
+        body: JSON.stringify({
+          courseId: 'course_aau_algo',
+          message: 'Explain shortest path routing',
+          language: 'en',
+        }),
+      });
+      assert.equal(tutorRes.status, 200);
+      const tutorJson = (await tutorRes.json()) as {
+        retrievalMode: string;
+        groundedPassages: { title: string }[];
+      };
+      assert.equal(tutorJson.retrievalMode, 'semantic-hybrid');
+      assert.ok(tutorJson.groundedPassages.length >= 1);
+    },
+  );
+});

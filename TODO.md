@@ -26,11 +26,11 @@
 - [x] Implement server-side `/api/ai/tutor` with course-scoped material retrieval
 - [x] Implement server-side `/api/ai/exam` structured practice exam generation
 - [ ] Add PDF/DOCX/PPTX binary extraction worker (Celery / FastAPI target)
-- [ ] Add semantic vector indexing via `gemini-embedding-2` + pgvector
+- [x] Add semantic vector indexing via `gemini-embedding-2` + hybrid course-scoped RAG
 
 ## Phase 6: Advanced Agentic Workflows
 - [ ] Implement persistent multi-turn LangGraph state checkpoints
-- [ ] Add Teacher human-in-the-loop exam publication approval queue
+- [x] Add Teacher human-in-the-loop exam publication approval queue
 
 ## Phase 7: Analytics, Assignments & Notifications
 - [x] Build assignment submission and rubric grading module

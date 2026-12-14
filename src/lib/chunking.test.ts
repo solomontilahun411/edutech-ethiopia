@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  cosineSimilarity,
   extractBilingualKeywords,
+  hybridRankMaterialChunks,
   rankMaterialChunks,
   splitMaterialIntoChunks,
 } from './chunking';
@@ -79,4 +81,68 @@ test('rankMaterialChunks enforces strict courseId isolation', () => {
   assert.equal(ranked.length, 1);
   assert.equal(ranked[0].courseId, 'course_1');
   assert.equal(ranked[0].id, 'c1_chunk_0');
+});
+
+test('cosineSimilarity and hybridRankMaterialChunks prioritize semantically matching chunks within course', () => {
+  assert.equal(Math.round(cosineSimilarity([1, 0], [1, 0]) * 100), 100);
+  assert.equal(cosineSimilarity([1, 0], [0, 1]), 0);
+  assert.equal(cosineSimilarity([1, 0], [1, 0, 1]), 0);
+
+  const chunks: MaterialChunk[] = [
+    {
+      id: 'chunk_a',
+      materialId: 'm1',
+      courseId: 'course_aau',
+      universityId: 'univ_aau',
+      chunkIndex: 0,
+      pageNumber: 1,
+      content: 'Asymptotic notation bounds upper runtime complexity.',
+      keywords: ['asymptotic', 'notation', 'complexity'],
+      authorUid: 't1',
+    },
+    {
+      id: 'chunk_b',
+      materialId: 'm1',
+      courseId: 'course_aau',
+      universityId: 'univ_aau',
+      chunkIndex: 1,
+      pageNumber: 4,
+      content: 'Graph pathfinding with non-negative edge weights uses priority queues.',
+      keywords: ['graph', 'priority', 'queues'],
+      authorUid: 't1',
+    },
+    {
+      id: 'chunk_other_course',
+      materialId: 'm2',
+      courseId: 'course_ju',
+      universityId: 'univ_ju',
+      chunkIndex: 0,
+      pageNumber: 1,
+      content: 'Shortest route optimization in networks.',
+      keywords: ['shortest', 'route'],
+      authorUid: 't2',
+    },
+  ];
+
+  const embeddings = new Map<string, number[]>([
+    ['chunk_a', [0.1, 0.9]],
+    ['chunk_b', [0.98, 0.05]],
+    ['chunk_other_course', [1, 0]],
+  ]);
+
+  // Query has zero exact lexical overlap with chunk_b ("shortest route optimization"),
+  // so semantic vector similarity must surface chunk_b first while excluding course_ju.
+  const ranked = hybridRankMaterialChunks({
+    query: 'shortest route optimization',
+    queryEmbedding: [0.99, 0.02],
+    chunks,
+    chunkEmbeddings: embeddings,
+    courseId: 'course_aau',
+    limit: 2,
+  });
+
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].chunk.id, 'chunk_b');
+  assert.ok(ranked[0].semanticScore > 0.95);
+  assert.ok(ranked.every((r) => r.chunk.courseId === 'course_aau'));
 });
