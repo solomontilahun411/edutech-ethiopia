@@ -23,17 +23,21 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: TypeScript typecheck
         run: npm run lint
 
       - name: Run unit, offline cache, agent checkpoint, security & API tests
         run: >
-          npx tsx --test
+          ./node_modules/.bin/tsx --test
           src/lib/academicRules.test.ts
           src/lib/chunking.test.ts
           src/lib/learningAnalytics.test.ts
@@ -44,7 +48,7 @@ jobs:
           src/server/api.test.ts
 
       - name: Lint Firestore security rules
-        run: npx eslint firestore.rules
+        run: ./node_modules/.bin/eslint firestore.rules
 
       - name: Build production Vite + PWA bundle
         run: npm run build
