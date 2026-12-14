@@ -8,11 +8,21 @@ import {
 } from '../../lib/agentCheckpoints';
 import { retrieveRelevantMaterials } from '../../lib/academicRules';
 import { hybridRankMaterialChunks, splitMaterialIntoChunks } from '../../lib/chunking';
-import type { Course, GroundedPassage, LearningMaterial, MaterialChunk } from '../../types/academic';
+import { gradeExamLocally, normalizeQuestionType } from '../../lib/examRunner';
+import type { Course, ExamQuestion, GroundedPassage, LearningMaterial, MaterialChunk } from '../../types/academic';
+import {
+  detectDocumentKind,
+  extractDocxTextWithPages,
+  extractPlainTextDocument,
+  extractPptxTextWithSlides,
+  validateDocumentMagicBytes,
+} from '../documentExtractor';
 import {
   formatGeminiError,
   type ExamAiInput,
   type ExamAiOutput,
+  type ExamGradeAiInput,
+  type ExamGradeAiOutput,
   type PdfExtractAiInput,
   type PdfExtractAiOutput,
   type TutorAiInput,
@@ -45,6 +55,7 @@ export interface AiRoutesDeps {
   embedTexts?: (texts: string[]) => Promise<number[][]>;
   runTutorAi: (input: TutorAiInput) => Promise<TutorAiOutput>;
   runExamAi: (input: ExamAiInput) => Promise<ExamAiOutput>;
+  runExamGradeAi?: (input: ExamGradeAiInput) => Promise<ExamGradeAiOutput>;
   runPdfExtractAi: (input: PdfExtractAiInput) => Promise<PdfExtractAiOutput>;
 }
 
@@ -363,6 +374,7 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
       const topic = sanitizePromptInput(req.body?.topic, 300);
       const rawCount = Number(req.body?.count);
       const count = Number.isFinite(rawCount) ? Math.min(Math.max(Math.round(rawCount), 2), 8) : 4;
+      const includeShortAnswer = Boolean(req.body?.includeShortAnswer);
 
       const course = await deps.fetchCourse(courseId, caller.idToken);
       if (!course) {
@@ -415,6 +427,7 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
         difficulty,
         language,
         count,
+        includeShortAnswer,
         wrappedMaterials,
       });
 
@@ -425,6 +438,165 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
       });
     } catch (error: unknown) {
       console.error('AI exam route error:', error);
+      const formatted = formatGeminiError(error);
+      res.status(formatted.status).json({ error: formatted.message, retryable: formatted.retryable });
+    }
+  });
+
+  router.post('/ai/grade-exam', deps.requireAuth, deps.aiRateLimit, async (req: AuthenticatedRequest, res) => {
+    try {
+      const caller = req.caller!;
+      const courseId = sanitizePromptInput(req.body?.courseId, 128);
+      if (!isValidResourceId(courseId)) {
+        res.status(400).json({ error: 'A valid courseId is required to grade an examination.' });
+        return;
+      }
+
+      const language = validateLanguage(req.body?.language, 'en');
+      if (!language) {
+        res.status(400).json({ error: 'Unsupported language selection.' });
+        return;
+      }
+
+      const examId = sanitizePromptInput(req.body?.examId, 128) || `practice_${courseId}`;
+      const examTitle = sanitizePromptInput(req.body?.examTitle, 180) || 'Practice Assessment';
+      const rawQuestions: unknown[] = Array.isArray(req.body?.questions)
+        ? (req.body.questions as unknown[])
+        : [];
+      if (rawQuestions.length === 0 || rawQuestions.length > 50) {
+        res.status(400).json({ error: 'Provide between 1 and 50 questions for grading.' });
+        return;
+      }
+
+      const questions: ExamQuestion[] = rawQuestions
+        .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((q: Record<string, unknown>, idx: number): ExamQuestion => ({
+          id: sanitizePromptInput(q.id, 64) || `q_${idx + 1}`,
+          type: sanitizePromptInput(q.type, 32) || 'mcq',
+          prompt: sanitizePromptInput(q.prompt, 1200),
+          options: Array.isArray(q.options)
+            ? q.options.map((opt: unknown) => sanitizePromptInput(opt, 400)).filter(Boolean).slice(0, 8)
+            : [],
+          correctAnswer: sanitizePromptInput(q.correctAnswer, 1200),
+          explanation: sanitizePromptInput(q.explanation, 1500),
+        }))
+        .filter((q: ExamQuestion) => Boolean(q.prompt));
+
+      if (questions.length === 0) {
+        res.status(400).json({ error: 'No valid examination questions supplied.' });
+        return;
+      }
+
+      const rawAnswers = req.body?.answers && typeof req.body.answers === 'object' ? req.body.answers : {};
+      const answers: Record<string, string> = {};
+      for (const q of questions) {
+        const rawVal = (rawAnswers as Record<string, unknown>)[q.id];
+        answers[q.id] = typeof rawVal === 'string' ? sanitizePromptInput(rawVal, 3000) : '';
+      }
+
+      const elapsedSeconds = Number.isFinite(Number(req.body?.elapsedSeconds))
+        ? Math.max(0, Math.min(24 * 3600, Math.round(Number(req.body.elapsedSeconds))))
+        : 0;
+
+      const course = await deps.fetchCourse(courseId, caller.idToken);
+      if (!course) {
+        res.status(404).json({ error: 'Requested course was not found.' });
+        return;
+      }
+
+      const isEnrolled =
+        caller.role === 'student'
+          ? await deps.checkEnrollment(caller.uid, course.id, caller.idToken)
+          : caller.role === 'teacher' || caller.role === 'admin'
+            ? caller.universityId === course.universityId ||
+              (await deps.checkEnrollment(caller.uid, course.id, caller.idToken))
+            : true;
+
+      const authz = evaluateCourseAuthorization(caller, course, isEnrolled);
+      if (!authz.allowed) {
+        res.status(authz.status).json({ error: authz.reason });
+        return;
+      }
+
+      const gradeLang: 'en' | 'am' = language === 'am' ? 'am' : 'en';
+      const localEval = gradeExamLocally({
+        examId,
+        examTitle,
+        questions,
+        answers,
+        elapsedSeconds,
+        language: gradeLang,
+      });
+
+      const shortAnswerItems = questions
+        .filter((q) => normalizeQuestionType(q.type, q.options) === 'short_answer' && answers[q.id]?.trim())
+        .map((q) => ({
+          questionId: q.id,
+          prompt: q.prompt,
+          referenceAnswer: q.correctAnswer,
+          explanation: q.explanation,
+          studentAnswer: answers[q.id] || '',
+        }));
+
+      if (shortAnswerItems.length === 0 || !deps.runExamGradeAi) {
+        res.json(localEval.report);
+        return;
+      }
+
+      const [authoritativeMaterials, authoritativeChunks] = await Promise.all([
+        deps.fetchCourseMaterials(course.id, caller.idToken),
+        deps.fetchCourseChunks(course.id, caller.idToken),
+      ]);
+      const context = await retrieveGroundedCourseContext({
+        courseId: course.id,
+        query: shortAnswerItems.map((i) => i.prompt).join(' '),
+        materials: authoritativeMaterials,
+        chunks: authoritativeChunks,
+        embedTexts: deps.embedTexts,
+        limit: 3,
+      });
+
+      try {
+        const aiResult = await deps.runExamGradeAi({
+          courseCode: course.code,
+          courseTitle: course.title,
+          examTitle,
+          language,
+          items: shortAnswerItems,
+          wrappedMaterials: wrapUntrustedReferenceMaterial(context.referenceItems),
+        });
+
+        const aiMap = new Map(aiResult.grades.map((g) => [g.questionId, g]));
+        const mergedResults = localEval.report.questionResults.map((item) => {
+          const aiGrade = aiMap.get(item.questionId);
+          if (!aiGrade || item.type !== 'short_answer') return item;
+          return {
+            ...item,
+            score: aiGrade.scoreRatio,
+            isCorrect: aiGrade.isCorrect,
+            feedback: aiGrade.feedback || item.feedback,
+            gradedBy: 'gemini' as const,
+          };
+        });
+        const totalScore = Number(mergedResults.reduce((sum, r) => sum + r.score, 0).toFixed(2));
+        const maxScore = Math.max(1, mergedResults.length);
+        const percentage = Math.round((totalScore / maxScore) * 100);
+
+        res.json({
+          ...localEval.report,
+          totalScore,
+          maxScore,
+          percentage,
+          gradedBy: 'hybrid-ai',
+          overallFeedback: aiResult.overallFeedback || localEval.report.overallFeedback,
+          questionResults: mergedResults,
+        });
+      } catch {
+        // Fallback gracefully to deterministic/offline rubric if Gemini grading is temporarily unavailable
+        res.json(localEval.report);
+      }
+    } catch (error: unknown) {
+      console.error('AI exam grading route error:', error);
       const formatted = formatGeminiError(error);
       res.status(formatted.status).json({ error: formatted.message, retryable: formatted.retryable });
     }
@@ -471,7 +643,7 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
         }
 
         const fileName = sanitizePromptInput(req.body?.fileName, 180) || 'lecture_notes';
-        const rawMime = sanitizePromptInput(req.body?.mimeType, 100).toLowerCase();
+        const rawMime = sanitizePromptInput(req.body?.mimeType, 140).toLowerCase();
         const base64DataRaw = typeof req.body?.base64Data === 'string' ? req.body.base64Data : '';
 
         const cleanBase64 = base64DataRaw.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
@@ -480,39 +652,84 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
           return;
         }
         if (cleanBase64.length > 9_000_000) {
-          res.status(413).json({ error: 'File is too large. Please upload a PDF smaller than 6 MB.' });
+          res.status(413).json({ error: 'File is too large. Please upload a document smaller than 6 MB.' });
           return;
         }
 
-        const lowerName = fileName.toLowerCase();
-        const isText =
-          rawMime === 'text/plain' ||
-          rawMime === 'text/markdown' ||
-          lowerName.endsWith('.txt') ||
-          lowerName.endsWith('.md');
-        const isPdf = rawMime === 'application/pdf' || lowerName.endsWith('.pdf');
+        const docKind = detectDocumentKind(fileName, rawMime);
+        if (docKind === 'unsupported') {
+          res.status(400).json({
+            error: 'Unsupported file format. Please upload a PDF, DOCX, PPTX, TXT, or MD file.',
+          });
+          return;
+        }
 
-        if (!isText && !isPdf) {
-          res.status(400).json({ error: 'Unsupported file format. Please upload a PDF, TXT, or MD file.' });
+        const buffer = Buffer.from(cleanBase64, 'base64');
+        if (!validateDocumentMagicBytes(docKind, buffer)) {
+          res.status(400).json({
+            error: `Invalid ${docKind.toUpperCase()} file signature. Please upload an uncorrupted ${docKind.toUpperCase()} document.`,
+          });
           return;
         }
 
         const fallbackTitle =
-          fileName.replace(/\.(pdf|txt|md)$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 180) || 'Course Material';
+          fileName
+            .replace(/\.(pdf|docx|pptx|txt|md)$/i, '')
+            .replace(/[_-]+/g, ' ')
+            .trim()
+            .slice(0, 180) || 'Course Material';
 
-        if (isText) {
-          const decoded = Buffer.from(cleanBase64, 'base64').toString('utf8').replace(/\u0000/g, '').trim();
-          if (!decoded) {
-            res.status(400).json({ error: 'The uploaded text file appears to be empty.' });
-            return;
+        if (docKind === 'text') {
+          try {
+            const parsedText = extractPlainTextDocument(buffer);
+            res.json({
+              title: fallbackTitle,
+              titleAm: '',
+              fileKind: parsedText.fileKind,
+              pageCount: parsedText.pageCount,
+              contentText: parsedText.contentText,
+            });
+          } catch (err: unknown) {
+            res.status(400).json({
+              error: err instanceof Error ? err.message : 'Unable to parse uploaded text file.',
+            });
           }
-          const pageCount = Math.max(1, Math.min(500, Math.ceil(decoded.length / 2200)));
-          res.json({
-            title: fallbackTitle,
-            titleAm: '',
-            pageCount,
-            contentText: decoded.slice(0, 14500),
-          });
+          return;
+        }
+
+        if (docKind === 'docx') {
+          try {
+            const parsedDocx = await extractDocxTextWithPages(buffer);
+            res.json({
+              title: fallbackTitle,
+              titleAm: '',
+              fileKind: parsedDocx.fileKind,
+              pageCount: parsedDocx.pageCount,
+              contentText: parsedDocx.contentText,
+            });
+          } catch (err: unknown) {
+            res.status(422).json({
+              error: err instanceof Error ? err.message : 'Unable to extract text from DOCX document.',
+            });
+          }
+          return;
+        }
+
+        if (docKind === 'pptx') {
+          try {
+            const parsedPptx = await extractPptxTextWithSlides(buffer);
+            res.json({
+              title: fallbackTitle,
+              titleAm: '',
+              fileKind: parsedPptx.fileKind,
+              pageCount: parsedPptx.pageCount,
+              contentText: parsedPptx.contentText,
+            });
+          } catch (err: unknown) {
+            res.status(422).json({
+              error: err instanceof Error ? err.message : 'Unable to extract slides from PPTX file.',
+            });
+          }
           return;
         }
 
@@ -524,9 +741,12 @@ export function createAiRouter(deps: AiRoutesDeps): express.Router {
           return;
         }
 
-        res.json(extracted);
+        res.json({
+          ...extracted,
+          fileKind: 'pdf',
+        });
       } catch (error: unknown) {
-        console.error('Material PDF extraction error:', error);
+        console.error('Material extraction error:', error);
         const formatted = formatGeminiError(error);
         res.status(formatted.status).json({ error: formatted.message, retryable: formatted.retryable });
       }

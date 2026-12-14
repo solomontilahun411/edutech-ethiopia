@@ -25,7 +25,8 @@
 ## Phase 5: AI Tutor, Course-Scoped RAG & Examinations
 - [x] Implement server-side `/api/ai/tutor` with course-scoped material retrieval
 - [x] Implement server-side `/api/ai/exam` structured practice exam generation
-- [ ] Add PDF/DOCX/PPTX binary extraction worker (Celery / FastAPI target)
+- [x] Add PDF/DOCX/PPTX binary extraction with `[Page N]` / `[Slide N]` citation mapping (`/api/materials/extract`)
+- [x] Add interactive timed exam runner, AI/offline rubric grading (`/api/ai/grade-exam`), and offline attempt auto-sync
 - [x] Add semantic vector indexing via `gemini-embedding-2` + hybrid course-scoped RAG
 
 ## Phase 6: Advanced Agentic Workflows

@@ -35,7 +35,7 @@ jobs:
       - name: TypeScript typecheck
         run: npm run lint
 
-      - name: Run unit, offline cache, agent checkpoint, security & API tests
+      - name: Run unit, offline cache, agent checkpoint, exam, extraction, security & API tests
         run: >
           ./node_modules/.bin/tsx --test
           src/lib/academicRules.test.ts
@@ -44,6 +44,8 @@ jobs:
           src/lib/campusImages.test.ts
           src/lib/offlineStudyPacks.test.ts
           src/lib/agentCheckpoints.test.ts
+          src/lib/examRunner.test.ts
+          src/server/documentExtractor.test.ts
           src/server/security.test.ts
           src/server/api.test.ts
 

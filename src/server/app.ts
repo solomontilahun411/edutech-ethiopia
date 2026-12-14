@@ -37,10 +37,13 @@ import {
 import {
   defaultEmbedTexts,
   defaultRunExamAi,
+  defaultRunExamGradeAi,
   defaultRunPdfExtractAi,
   defaultRunTutorAi,
   type ExamAiInput,
   type ExamAiOutput,
+  type ExamGradeAiInput,
+  type ExamGradeAiOutput,
   type PdfExtractAiInput,
   type PdfExtractAiOutput,
   type TutorAiInput,
@@ -59,7 +62,16 @@ import {
 } from './security';
 import { AsyncTaskQueue } from './taskQueue';
 
-export type { ExamAiInput, ExamAiOutput, PdfExtractAiInput, PdfExtractAiOutput, TutorAiInput, TutorAiOutput };
+export type {
+  ExamAiInput,
+  ExamAiOutput,
+  ExamGradeAiInput,
+  ExamGradeAiOutput,
+  PdfExtractAiInput,
+  PdfExtractAiOutput,
+  TutorAiInput,
+  TutorAiOutput,
+};
 
 export interface ApiAppDeps {
   verifyIdToken?: VerifyIdTokenFn;
@@ -120,6 +132,7 @@ export interface ApiAppDeps {
   embedTexts?: (texts: string[]) => Promise<number[][]>;
   runTutorAi?: (input: TutorAiInput) => Promise<TutorAiOutput>;
   runExamAi?: (input: ExamAiInput) => Promise<ExamAiOutput>;
+  runExamGradeAi?: (input: ExamGradeAiInput) => Promise<ExamGradeAiOutput>;
   runPdfExtractAi?: (input: PdfExtractAiInput) => Promise<PdfExtractAiOutput>;
   rateLimitMaxRequests?: number;
   allowedOriginsEnv?: string;
@@ -194,6 +207,7 @@ export function createApiApp(deps: ApiAppDeps = {}): express.Express {
       embedTexts: deps.embedTexts ?? defaultEmbedTexts,
       runTutorAi: deps.runTutorAi ?? defaultRunTutorAi,
       runExamAi: deps.runExamAi ?? defaultRunExamAi,
+      runExamGradeAi: deps.runExamGradeAi ?? defaultRunExamGradeAi,
       runPdfExtractAi: deps.runPdfExtractAi ?? defaultRunPdfExtractAi,
     }),
   );

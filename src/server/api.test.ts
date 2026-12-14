@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
+import JSZip from 'jszip';
 import { createApiApp, type ApiAppDeps } from './app';
 import type { DecodedFirebaseUser, StoredProfileMeta } from './security';
 import { AsyncTaskQueue } from './taskQueue';
@@ -384,6 +385,197 @@ test('semantic search and AI tutor use hybrid vector ranking while enforcing cou
       assert.equal(tutorJson.checkpointState?.currentStep, 'practice');
       assert.equal(tutorJson.checkpointState?.turnCount, 2);
       assert.ok(tutorJson.checkpointState?.coveredConcepts.includes('Greedy Relaxation'));
+    },
+  );
+});
+
+test('POST /api/materials/extract parses real DOCX/PPTX files and rejects spoofed or cross-tenant uploads', async () => {
+  const docxZip = new JSZip();
+  docxZip.file(
+    'word/document.xml',
+    `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Dijkstra Algorithm Lecture Notes</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/><w:t>Shortest path relaxation step</w:t></w:r></w:p></w:body></w:document>`,
+  );
+  const docxBase64 = await docxZip.generateAsync({ type: 'base64' });
+
+  const pptxZip = new JSZip();
+  pptxZip.file(
+    'ppt/slides/slide1.xml',
+    `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Binary Heaps Overview</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+  );
+  pptxZip.file(
+    'ppt/slides/slide2.xml',
+    `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Extract-Min Complexity O(log V)</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+  );
+  const pptxBase64 = await pptxZip.generateAsync({ type: 'base64' });
+
+  await withModularTestServer({}, async (baseUrl) => {
+    // Student cannot extract teacher materials
+    const studentExtract = await fetch(`${baseUrl}/api/materials/extract`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-student-enrolled',
+      },
+      body: JSON.stringify({
+        courseId: 'course_aau_algo',
+        fileName: 'notes.docx',
+        base64Data: docxBase64,
+        language: 'en',
+      }),
+    });
+    assert.equal(studentExtract.status, 403);
+
+    // Cross-university teacher denied
+    const crossExtract = await fetch(`${baseUrl}/api/materials/extract`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-teacher-ju',
+      },
+      body: JSON.stringify({
+        courseId: 'course_aau_algo',
+        fileName: 'notes.docx',
+        base64Data: docxBase64,
+        language: 'en',
+      }),
+    });
+    assert.equal(crossExtract.status, 403);
+
+    // Spoofed PDF signature rejected with 400
+    const spoofedPdf = await fetch(`${baseUrl}/api/materials/extract`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-teacher-aau',
+      },
+      body: JSON.stringify({
+        courseId: 'course_aau_algo',
+        fileName: 'fake.pdf',
+        mimeType: 'application/pdf',
+        base64Data: Buffer.from('NOT_A_REAL_PDF').toString('base64'),
+        language: 'en',
+      }),
+    });
+    assert.equal(spoofedPdf.status, 400);
+
+    // Valid DOCX extracted with [Page N] markers
+    const validDocx = await fetch(`${baseUrl}/api/materials/extract`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-teacher-aau',
+      },
+      body: JSON.stringify({
+        courseId: 'course_aau_algo',
+        fileName: 'graph_notes.docx',
+        base64Data: docxBase64,
+        language: 'en',
+      }),
+    });
+    assert.equal(validDocx.status, 200);
+    const docxJson = (await validDocx.json()) as { fileKind: string; pageCount: number; contentText: string };
+    assert.equal(docxJson.fileKind, 'docx');
+    assert.equal(docxJson.pageCount, 2);
+    assert.match(docxJson.contentText, /\[Page 2\]/);
+
+    // Valid PPTX extracted with [Slide N] markers
+    const validPptx = await fetch(`${baseUrl}/api/materials/extract`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-teacher-aau',
+      },
+      body: JSON.stringify({
+        courseId: 'course_aau_algo',
+        fileName: 'heaps_deck.pptx',
+        base64Data: pptxBase64,
+        language: 'en',
+      }),
+    });
+    assert.equal(validPptx.status, 200);
+    const pptxJson = (await validPptx.json()) as { fileKind: string; pageCount: number; contentText: string };
+    assert.equal(pptxJson.fileKind, 'pptx');
+    assert.equal(pptxJson.pageCount, 2);
+    assert.match(pptxJson.contentText, /\[Slide 2\]/);
+  });
+});
+
+test('POST /api/ai/grade-exam enforces course authorization and performs hybrid objective + rubric grading', async () => {
+  await withModularTestServer(
+    {
+      runExamGradeAi: async (input) => ({
+        grades: input.items.map((item) => ({
+          questionId: item.questionId,
+          scoreRatio: 0.9,
+          isCorrect: true,
+          feedback: 'Clear explanation of non-negative edge relaxation.',
+        })),
+        overallFeedback: 'Excellent performance across objective and open-response items.',
+      }),
+    },
+    async (baseUrl) => {
+      const payload = {
+        courseId: 'course_aau_algo',
+        examId: 'exam_midterm_1',
+        examTitle: 'Algorithms Timed Diagnostic',
+        language: 'en',
+        elapsedSeconds: 185,
+        questions: [
+          {
+            id: 'q1',
+            type: 'mcq',
+            prompt: 'Dijkstra time complexity with binary heap?',
+            options: ['O((V+E) log V)', 'O(V^3)'],
+            correctAnswer: 'O((V+E) log V)',
+            explanation: 'Priority queue operations dominate.',
+          },
+          {
+            id: 'q2',
+            type: 'short_answer',
+            prompt: 'Why must edge weights be non-negative?',
+            options: [],
+            correctAnswer: 'Greedy finalized distances cannot shrink later.',
+            explanation: 'Non-negative weights preserve monotonic prefix distances.',
+          },
+        ],
+        answers: {
+          q1: 'O((V+E) log V)',
+          q2: 'Because finalized vertex distances must remain monotonic.',
+        },
+      };
+
+      const denied = await fetch(`${baseUrl}/api/ai/grade-exam`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-student-unenrolled',
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(denied.status, 403);
+
+      const allowed = await fetch(`${baseUrl}/api/ai/grade-exam`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-student-enrolled',
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(allowed.status, 200);
+      const report = (await allowed.json()) as {
+        gradedBy: string;
+        totalScore: number;
+        maxScore: number;
+        percentage: number;
+        questionResults: { questionId: string; gradedBy: string; score: number }[];
+      };
+      assert.equal(report.gradedBy, 'hybrid-ai');
+      assert.equal(report.maxScore, 2);
+      assert.equal(report.totalScore, 1.9);
+      assert.equal(report.percentage, 95);
+      assert.equal(report.questionResults[0].gradedBy, 'deterministic');
+      assert.equal(report.questionResults[1].gradedBy, 'gemini');
     },
   );
 });
