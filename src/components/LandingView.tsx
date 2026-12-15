@@ -194,17 +194,25 @@ export const LandingView: React.FC<LandingViewProps> = ({
       {/* Workspace Toolbar: Language & Theme Preferences */}
       <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
         <div className="max-w-7xl mx-auto px-6 py-2.5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-            <Globe className="w-3.5 h-3.5 text-[#0D9488]" aria-hidden="true" />
-            <span>{language === 'am' ? 'ቋንቋ፡' : 'Language:'}</span>
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 rounded-lg">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+            <Globe className="w-3.5 h-3.5 text-[#0D9488] shrink-0" aria-hidden="true" />
+            <span>
+              {language === 'am'
+                ? 'ቋንቋ፡'
+                : language === 'om'
+                  ? 'Afaan:'
+                  : language === 'ti'
+                    ? 'ቋንቋ፡'
+                    : 'Language:'}
+            </span>
+            <div className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 rounded-lg">
               {LANGUAGES.map((lang) => (
                 <button
                   key={lang.code}
                   type="button"
                   disabled={!lang.ready}
                   onClick={() => lang.ready && onChangeLanguage(lang.code)}
-                  title={!lang.ready ? 'Roadmap language' : lang.label}
+                  title={lang.label}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     language === lang.code
                       ? 'bg-white dark:bg-slate-800 text-[#0F2D52] dark:text-white shadow-sm'
@@ -248,8 +256,12 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <div>
               <p className="text-xs font-medium text-[#0D9488] mb-3">
                 {language === 'am'
-                  ? 'የኢትዮጵያ ከፍተኛ ትምህርት AI መድረክ · አማርኛ እና English'
-                  : 'Ethiopian Higher Education Infrastructure · Amharic & English'}
+                  ? 'የኢትዮጵያ ከፍተኛ ትምህርት AI መድረክ · እንግሊዝኛ · አማርኛ · አፋን ኦሮሞ · ትግርኛ'
+                  : language === 'om'
+                    ? 'Bu’uura Barnoota Olaanoo Itoophiyaa · English · Afaan Oromoo · አማርኛ · ትግርኛ'
+                    : language === 'ti'
+                      ? 'መድረኽ ላዕለዋይ ትምህርቲ ኢትዮጵያ · English · ትግርኛ · አማርኛ · Afaan Oromoo'
+                      : 'Ethiopian Higher Education Infrastructure · English · አማርኛ · Afaan Oromoo · ትግርኛ'}
               </p>
               <h1
                 className="font-display text-3xl sm:text-4xl lg:text-[2.65rem] font-bold tracking-tight text-[#0F2D52] dark:text-white leading-[1.15] mb-5"

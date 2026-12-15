@@ -1,6 +1,7 @@
 import React from 'react';
 import { WifiOff } from 'lucide-react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { pickLocalized } from '../lib/i18n';
 import type { LanguageCode } from '../types/academic';
 
 interface OfflineIndicatorProps {
@@ -25,13 +26,23 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     >
       <WifiOff className="w-3.5 h-3.5 text-[#2dd4bf] shrink-0" aria-hidden="true" />
       <span className="font-medium">
-        {language === 'am'
-          ? 'ከመስመር ውጭ ነዎት — የተቀመጡ የጥናት ጥቅሎችዎን ያለ ኢንተርኔት መጠቀም ይችላሉ።'
-          : 'You are offline — saved Offline Study Packs and practice quizzes remain available.'}
+        {pickLocalized(language, {
+          en: 'You are offline — saved Offline Study Packs and practice quizzes remain available.',
+          am: 'ከመስመር ውጭ ነዎት — የተቀመጡ የጥናት ጥቅሎችዎን ያለ ኢንተርኔት መጠቀም ይችላሉ።',
+          om: 'Toora ala jirta — kuusaawwan qorannoo fi qormaata shaakalaa olkaa’aman ni argamu.',
+          ti: 'ብዘይ ኢንተርኔት ኢኻ ዘለኻ — ዝተቐመጡ ጥርናፈታት መጽናዕትን ፈተናታትን ድሉዋት እዮም።',
+        })}
       </span>
       {cachedPackCount > 0 && (
         <span className="font-mono-tabular text-[#2dd4bf] font-semibold">
-          ({cachedPackCount} {language === 'am' ? 'ጥቅሎች ዝግጁ' : 'packs cached'})
+          ({cachedPackCount}{' '}
+          {pickLocalized(language, {
+            en: 'packs cached',
+            am: 'ጥቅሎች ዝግጁ',
+            om: 'kuusaa qophaa’an',
+            ti: 'ጥርናፈታት ድሉዋት',
+          })}
+          )
         </span>
       )}
     </div>
