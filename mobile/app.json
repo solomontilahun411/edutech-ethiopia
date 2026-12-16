@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "EduTech Ethiopia",
+    "slug": "edutech-ethiopia",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "edutechethiopia",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "backgroundColor": "#0F2D52"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.edutechethiopia.app"
+    },
+    "android": {
+      "package": "com.edutechethiopia.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#0F2D52"
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "edutech-ethiopia-mobile"
+      }
+    }
+  }
+}
