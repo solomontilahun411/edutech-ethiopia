@@ -44,10 +44,12 @@ jobs:
           src/lib/campusImages.test.ts
           src/lib/offlineStudyPacks.test.ts
           src/lib/agentCheckpoints.test.ts
+          src/lib/conversationHistory.test.ts
           src/lib/examRunner.test.ts
           src/server/documentExtractor.test.ts
           src/server/security.test.ts
           src/server/api.test.ts
+          mobile/src/lib/apiClient.test.ts
 
       - name: Lint Firestore security rules
         run: ./node_modules/.bin/eslint firestore.rules

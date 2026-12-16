@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { splitMaterialIntoChunks } from './chunking';
+import { sortConversationsNewestFirst } from './conversationHistory';
 import { SEED_COURSES, SEED_DEPARTMENTS, SEED_MATERIALS, SEED_UNIVERSITIES } from './seedData';
 import type {
   AiUsageRecord,
@@ -491,6 +492,99 @@ export async function listCourseMaterialChunks(courseId: string): Promise<Materi
   }
 }
 
+export async function listCourseConversations(
+  userUid: string,
+  courseId: string,
+): Promise<Conversation[]> {
+  try {
+    const q = query(
+      collection(db, 'conversations'),
+      where('userUid', '==', userUid),
+      limit(25),
+    );
+    const snap = await getDocs(q);
+    const matches = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Conversation, 'id'>) }))
+      .filter((c) => c.courseId === courseId);
+    return sortConversationsNewestFirst(matches);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'conversations');
+  }
+}
+
+export async function createCourseConversation(params: {
+  userUid: string;
+  courseId: string;
+  universityId: string;
+  agentType: Conversation['agentType'];
+  language: LanguageCode;
+  title: string;
+}): Promise<Conversation> {
+  const id = `conv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const cleanTitle = params.title.trim().slice(0, 160) || 'Course AI Tutor';
+  try {
+    await setDoc(doc(db, 'conversations', id), {
+      userUid: params.userUid,
+      courseId: params.courseId,
+      universityId: params.universityId,
+      agentType: params.agentType,
+      language: params.language,
+      title: cleanTitle,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const nowIso = new Date().toISOString();
+    return {
+      id,
+      userUid: params.userUid,
+      courseId: params.courseId,
+      universityId: params.universityId,
+      agentType: params.agentType,
+      language: params.language,
+      title: cleanTitle,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `conversations/${id}`);
+  }
+}
+
+export async function updateCourseConversationMeta(
+  conversationId: string,
+  updates: {
+    title?: string;
+    language?: LanguageCode;
+    agentType?: Conversation['agentType'];
+  },
+): Promise<void> {
+  try {
+    const patch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof updates.title === 'string' && updates.title.trim()) {
+      patch.title = updates.title.trim().slice(0, 160);
+    }
+    if (updates.language) {
+      patch.language = updates.language;
+    }
+    if (updates.agentType) {
+      patch.agentType = updates.agentType;
+    }
+    await updateDoc(doc(db, 'conversations', conversationId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `conversations/${conversationId}`);
+  }
+}
+
+export async function deleteCourseConversation(conversationId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'conversations', conversationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `conversations/${conversationId}`);
+  }
+}
+
 export async function ensureCourseConversation(params: {
   userUid: string;
   courseId: string;
@@ -499,33 +593,12 @@ export async function ensureCourseConversation(params: {
   language: LanguageCode;
   title: string;
 }): Promise<string> {
-  try {
-    const q = query(
-      collection(db, 'conversations'),
-      where('userUid', '==', params.userUid),
-      limit(25),
-    );
-    const snap = await getDocs(q);
-    const existing = snap.docs.find((d) => (d.data() as { courseId?: string }).courseId === params.courseId);
-    if (existing) {
-      return existing.id;
-    }
-
-    const id = `conv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    await setDoc(doc(db, 'conversations', id), {
-      userUid: params.userUid,
-      courseId: params.courseId,
-      universityId: params.universityId,
-      agentType: params.agentType,
-      language: params.language,
-      title: params.title.trim().slice(0, 160) || 'Course AI Tutor',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'conversations');
+  const existing = await listCourseConversations(params.userUid, params.courseId);
+  if (existing.length > 0) {
+    return existing[0].id;
   }
+  const created = await createCourseConversation(params);
+  return created.id;
 }
 
 export async function listConversationMessages(conversationId: string): Promise<TutorMessage[]> {
