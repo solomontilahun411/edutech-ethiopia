@@ -36,6 +36,7 @@
 
 ## Phase 7: Analytics, Assignments & Notifications
 - [x] Build assignment submission and rubric grading module
+- [x] Build Teacher Assistant syllabus/lesson/rubric builder (`/api/ai/teacher-assistant`) and CSV/printable PDF report exports (`src/lib/teacherReports.ts`)
 - [x] Build Learning Recommendation Engine, Notifications Center, and analytics dashboards
 
 ## Phase 8: Offline PWA & Mobile Readiness
