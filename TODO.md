@@ -14,7 +14,7 @@
 
 ## Phase 3: Frontend & Bilingual Experience
 - [x] Configure EduTech Ethiopia visual tokens (`#0F2D52`, `#0D9488`, `#CA8A04`) and `Noto Sans Ethiopic` typography
-- [x] Build 3-zone Top Navigation, Light/Dark mode switch, and English / Amharic (`አማርኛ`) toggle
+- [x] Build 3-zone Top Navigation, Light/Dark mode switch, and 4-language toggle (English, Amharic `አማርኛ`, Afaan Oromoo, Tigrinya `ትግርኛ`)
 - [x] Build Landing Page, Academic Preview Mode, and Role Workspace Portal
 
 ## Phase 4: Universities, Departments & Courses
@@ -36,6 +36,7 @@
 
 ## Phase 7: Analytics, Assignments & Notifications
 - [x] Build assignment submission and rubric grading module
+- [x] Build Teacher Assistant syllabus/lesson/rubric builder (`/api/ai/teacher-assistant`) and CSV/printable PDF report exports (`src/lib/teacherReports.ts`)
 - [x] Build Learning Recommendation Engine, Notifications Center, and analytics dashboards
 
 ## Phase 8: Offline PWA & Mobile Readiness
