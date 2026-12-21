@@ -45,6 +45,7 @@ jobs:
           src/lib/offlineStudyPacks.test.ts
           src/lib/agentCheckpoints.test.ts
           src/lib/conversationHistory.test.ts
+          src/lib/teacherReports.test.ts
           src/lib/examRunner.test.ts
           src/server/documentExtractor.test.ts
           src/server/security.test.ts
