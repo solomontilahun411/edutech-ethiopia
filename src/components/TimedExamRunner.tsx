@@ -94,7 +94,7 @@ export const TimedExamRunner: React.FC<TimedExamRunnerProps> = ({
     setIsSubmitting(true);
 
     const elapsedSeconds = Math.max(1, initialDuration - remainingSeconds);
-    const gradeLang: 'en' | 'am' = language === 'am' ? 'am' : 'en';
+    const gradeLang = language;
 
     try {
       if (canUseAiEndpoints && isOnline) {

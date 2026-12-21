@@ -1,4 +1,5 @@
 import type { LanguageCode, TutorMessage } from '../types/academic';
+import { pickLocalized } from './i18n';
 import type { KeyValueStorage } from './offlineStudyPacks';
 
 export type StudyGraphNode = 'diagnose' | 'explain' | 'practice' | 'review';
@@ -49,10 +50,12 @@ export function createInitialCheckpoint(
     currentStep: 'diagnose',
     activeAgent: 'AI Tutor Agent',
     coveredConcepts: [],
-    nextStudyAction:
-      language === 'am'
-        ? 'መሠረታዊ ጽንሰ-ሀሳብ ይጠይቁ ወይም የመረዳት ደረጃዎን ያረጋግጡ'
-        : 'Ask a foundational concept question to diagnose your baseline understanding',
+    nextStudyAction: pickLocalized(language, {
+      en: 'Ask a foundational concept question to diagnose your baseline understanding',
+      am: 'መሠረታዊ ጽንሰ-ሀሳብ ይጠይቁ ወይም የመረዳት ደረጃዎን ያረጋግጡ',
+      om: 'Hubannoo bu’uuraa kee mirkaneessuuf gaaffii yaad-rimee gaafadhu',
+      ti: 'መሰረታዊ ርድኢትካ ንምፍታሽ ናይ መጀመርታ ሕቶ ሕተት',
+    }),
     rollingSummary: '',
     turnCount: 0,
     updatedAt: new Date().toISOString(),
@@ -106,13 +109,13 @@ function determineNextStep(params: {
 }): StudyGraphNode {
   if (params.requestedStep) return params.requestedStep;
   const q = params.userQuery.toLowerCase();
-  if (/quiz|practice|exercise|example|solve|test me|ምሳሌ|ልምምድ|ፈተና/.test(q)) {
+  if (/quiz|practice|exercise|example|solve|test me|ምሳሌ|ልምምድ|ፈተና|shaakala|fakkeenya|qormaata|ኣብነት/.test(q)) {
     return 'practice';
   }
-  if (/review|summarize|recap|exam prep|ከልስ|ማጠቃለያ|ክለሳ/.test(q)) {
+  if (/review|summarize|recap|exam prep|ከልስ|ማጠቃለያ|ክለሳ|cuunfaa|irra deeb|ክልሰ|ማጠቃለሊ/.test(q)) {
     return 'review';
   }
-  if (/explain|what is|how does|why|አብራራ|ምንድን/.test(q) && params.prevStep === 'diagnose') {
+  if (/explain|what is|how does|why|አብራራ|ምንድን|ibsi|maali|ኣብርህ|እንታይ/.test(q) && params.prevStep === 'diagnose') {
     return 'explain';
   }
 
@@ -184,14 +187,30 @@ export function advanceAgentCheckpoint(
 
   const lang = params.language ?? 'en';
   const defaultNextByStep: Record<StudyGraphNode, string> = {
-    diagnose:
-      lang === 'am' ? 'መሠረታዊ ጽንሰ-ሀሳቡን በአጭሩ ያረጋግጡ' : 'Verify foundational terminology before deep dive',
-    explain:
-      lang === 'am' ? 'በምሳሌ ወይም በልምምድ ጥያቄ ይሞክሩ' : 'Apply this concept with a worked university example',
-    practice:
-      lang === 'am' ? 'የተማሩትን ለፈተና ክለሳ ያጠቃልሉ' : 'Consolidate into an exam readiness review',
-    review:
-      lang === 'am' ? 'በልምምድ ፈተና ብቃትዎን ይፈትሹ' : 'Attempt the Practice Exam tab to verify mastery',
+    diagnose: pickLocalized(lang, {
+      en: 'Verify foundational terminology before deep dive',
+      am: 'መሠረታዊ ጽንሰ-ሀሳቡን በአጭሩ ያረጋግጡ',
+      om: 'Gadi fageenyaan dura jechoota bu’uuraa mirkaneessi',
+      ti: 'ቅድሚ ዓሚቕ ምጽናዕ መሰረታዊ ቃላት ኣረጋግጽ',
+    }),
+    explain: pickLocalized(lang, {
+      en: 'Apply this concept with a worked university example',
+      am: 'በምሳሌ ወይም በልምምድ ጥያቄ ይሞክሩ',
+      om: 'Yaad-rimee kana fakkeenya yuunivarsiitiin shaakali',
+      ti: 'ነዚ ሓሳብ ብኣብነት ወይ ብልምምድ ሕቶ ፈትኖ',
+    }),
+    practice: pickLocalized(lang, {
+      en: 'Consolidate into an exam readiness review',
+      am: 'የተማሩትን ለፈተና ክለሳ ያጠቃልሉ',
+      om: 'Kan baratte qophii qormaataatiif cuunfi',
+      ti: 'ዝተማሃርካዮ ንምድላው ፈተና ኣጠቓልል',
+    }),
+    review: pickLocalized(lang, {
+      en: 'Attempt the Practice Exam tab to verify mastery',
+      am: 'በልምምድ ፈተና ብቃትዎን ይፈትሹ',
+      om: 'Dandeettii kee mirkaneessuuf qormaata shaakalaa fudhadhu',
+      ti: 'ብቕዓትካ ንምርግጋጽ ናይ ልምምድ ፈተና ፈትን',
+    }),
   };
 
   const nextStudyAction =

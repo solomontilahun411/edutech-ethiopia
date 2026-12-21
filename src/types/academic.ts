@@ -150,7 +150,7 @@ export interface Examination {
   universityId: string;
   title: string;
   difficulty: 'introductory' | 'intermediate' | 'advanced';
-  language: 'en' | 'am';
+  language: LanguageCode;
   status: 'draft' | 'approved' | 'published';
   createdByUid: string;
   questions: ExamQuestion[];

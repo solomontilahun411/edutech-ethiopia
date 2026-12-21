@@ -599,7 +599,7 @@ export default function App() {
     universityId: string;
     title: string;
     difficulty: Examination['difficulty'];
-    language: 'en' | 'am';
+    language: LanguageCode;
     status: Examination['status'];
     questions: Examination['questions'];
   }): Promise<Examination> {
@@ -654,7 +654,7 @@ export default function App() {
     updates: {
       title?: string;
       difficulty?: Examination['difficulty'];
-      language?: 'en' | 'am';
+      language?: LanguageCode;
       status?: Examination['status'];
       questions?: Examination['questions'];
     },
