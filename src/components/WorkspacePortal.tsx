@@ -14,6 +14,7 @@ import {
   Database,
   Download,
   FileCheck2,
+  FileSpreadsheet,
   FileText,
   HardDrive,
   Layers,
@@ -74,6 +75,7 @@ import {
   formatPackSizeKb,
   type OfflineStudyPack,
 } from '../lib/offlineStudyPacks';
+import { TeacherToolsPanel } from './TeacherToolsPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type WorkspaceTab =
@@ -83,6 +85,7 @@ export type WorkspaceTab =
   | 'courses'
   | 'assignments'
   | 'exams'
+  | 'faculty_tools'
   | 'notifications'
   | 'users'
   | 'audit'
@@ -644,6 +647,12 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
         : examinations.filter((e) => e.status === 'published').length,
     },
     {
+      id: 'faculty_tools',
+      label: t.portalFacultyTools,
+      icon: <FileSpreadsheet className="w-4 h-4" />,
+      visible: canManageCourses(effectiveRole),
+    },
+    {
       id: 'notifications',
       label: t.portalNotifications,
       icon: <Bell className="w-4 h-4" />,
@@ -668,7 +677,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row">
       {/* Sidebar Rail */}
-      <aside className="w-full lg:w-64 shrink-0 bg-white dark:bg-slate-950 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-6">
+      <aside className="print-hide w-full lg:w-64 shrink-0 bg-white dark:bg-slate-950 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-6">
         <div>
           <div className="px-2 pb-4 border-b border-slate-100 dark:border-slate-800">
             <div className="text-xs font-medium text-[#0D9488] uppercase tracking-wider">
@@ -760,7 +769,7 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
       {/* Main Content Area */}
       <main className="flex-1 p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
         {/* Contextual Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+        <div className="print-hide flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <div className="text-xs text-slate-500 dark:text-slate-400">
               EduTech Ethiopia / {navItems.find((n) => n.id === activeTab)?.label}
@@ -2399,6 +2408,21 @@ export const WorkspacePortal: React.FC<WorkspacePortalProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {/* FACULTY TOOLS & REPORTS TAB */}
+        {activeTab === 'faculty_tools' && canManageCourses(effectiveRole) && (
+          <TeacherToolsPanel
+            language={language}
+            isSignedIn={isSignedIn}
+            courses={courses}
+            universities={universities}
+            materials={materials}
+            assignments={assignments}
+            submissions={submissions}
+            examinations={examinations}
+            onSignIn={onSignIn}
+          />
         )}
 
         {/* NOTIFICATIONS TAB */}

@@ -39,6 +39,7 @@ import {
   defaultRunExamAi,
   defaultRunExamGradeAi,
   defaultRunPdfExtractAi,
+  defaultRunTeacherAssistantAi,
   defaultRunTutorAi,
   type ExamAiInput,
   type ExamAiOutput,
@@ -46,6 +47,8 @@ import {
   type ExamGradeAiOutput,
   type PdfExtractAiInput,
   type PdfExtractAiOutput,
+  type TeacherAssistantAiInput,
+  type TeacherAssistantAiOutput,
   type TutorAiInput,
   type TutorAiOutput,
 } from './geminiService';
@@ -134,6 +137,7 @@ export interface ApiAppDeps {
   runExamAi?: (input: ExamAiInput) => Promise<ExamAiOutput>;
   runExamGradeAi?: (input: ExamGradeAiInput) => Promise<ExamGradeAiOutput>;
   runPdfExtractAi?: (input: PdfExtractAiInput) => Promise<PdfExtractAiOutput>;
+  runTeacherAssistantAi?: (input: TeacherAssistantAiInput) => Promise<TeacherAssistantAiOutput>;
   rateLimitMaxRequests?: number;
   allowedOriginsEnv?: string;
 }
@@ -209,6 +213,7 @@ export function createApiApp(deps: ApiAppDeps = {}): express.Express {
       runExamAi: deps.runExamAi ?? defaultRunExamAi,
       runExamGradeAi: deps.runExamGradeAi ?? defaultRunExamGradeAi,
       runPdfExtractAi: deps.runPdfExtractAi ?? defaultRunPdfExtractAi,
+      runTeacherAssistantAi: deps.runTeacherAssistantAi ?? defaultRunTeacherAssistantAi,
     }),
   );
 

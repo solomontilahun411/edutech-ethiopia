@@ -579,3 +579,85 @@ test('POST /api/ai/grade-exam enforces course authorization and performs hybrid 
     },
   );
 });
+
+test('POST /api/ai/teacher-assistant enforces faculty RBAC and tenant isolation', async () => {
+  await withModularTestServer(
+    {
+      runTeacherAssistantAi: async (input) => ({
+        artifactType: input.artifactType,
+        title: `${input.courseCode} ${input.artifactType} Draft`,
+        overview: 'Grounded faculty plan.',
+        learningOutcomes: ['Design efficient graph algorithms'],
+        sections: [],
+        rubricCriteria: [
+          {
+            criterion: 'Correctness',
+            weightPercent: 100,
+            levels: [{ label: 'Excellent', points: 100, description: 'All cases pass.' }],
+          },
+        ],
+        citations: ['Graph Algorithms Notes [Page 1]'],
+      }),
+    },
+    async (baseUrl) => {
+      const payload = {
+        courseId: 'course_aau_algo',
+        artifactType: 'rubric',
+        topic: 'Dijkstra Shortest Path Lab',
+        duration: '2 weeks',
+        criteriaCount: 3,
+        language: 'en',
+      };
+
+      const studentDenied = await fetch(`${baseUrl}/api/ai/teacher-assistant`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-student-enrolled',
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(studentDenied.status, 403);
+
+      const otherTenantDenied = await fetch(`${baseUrl}/api/ai/teacher-assistant`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-teacher-ju',
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(otherTenantDenied.status, 403);
+
+      const invalidType = await fetch(`${baseUrl}/api/ai/teacher-assistant`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-teacher-aau',
+        },
+        body: JSON.stringify({ ...payload, artifactType: 'invalid_type' }),
+      });
+      assert.equal(invalidType.status, 400);
+
+      const allowed = await fetch(`${baseUrl}/api/ai/teacher-assistant`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-teacher-aau',
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(allowed.status, 200);
+      const data = (await allowed.json()) as {
+        artifactType: string;
+        title: string;
+        rubricCriteria: { criterion: string; weightPercent: number }[];
+        citations: string[];
+      };
+      assert.equal(data.artifactType, 'rubric');
+      assert.equal(data.title, 'COSC3021 rubric Draft');
+      assert.equal(data.rubricCriteria[0].weightPercent, 100);
+      assert.equal(data.citations[0], 'Graph Algorithms Notes [Page 1]');
+    },
+  );
+});
